@@ -486,7 +486,50 @@ All error responses follow this structure:
 | Attackers data table         | `GET /api/attackers?page=1&limit=20` | `items`, `total`      |
 | Sessions data table          | `GET /api/sessions?page=1&limit=20`  | `items`, `total`      |
 | Real-time event ticker       | `WS ws://localhost:8000/ws/events`   | `data` (NEW_EVENT)    |
+| Real-time alert ticker       | `WS ws://localhost:8000/ws/events`   | `data` (NEW_ALERT)    |
+| Threat overview KPI card     | `GET /api/intelligence/overview`     | `active_threats`, etc.|
+| ATT&CK tactics matrix        | `GET /api/intelligence/mitre-matrix` | `tactics`             |
+| Attack sequences graph       | `GET /api/intelligence/correlation/sequences` | `sequences`  |
+| Attacker story drill-down    | `GET /api/intelligence/attackers/{id}/narrative` | `story`   |
+| Alerts table & triage        | `GET /api/alerts`, `PATCH /api/alerts/{id}` | `items`        |
 
 ---
 
-*Last updated: November 2026 — DRISTHI Person 2 Backend Team*
+## 11. Security Alerts API (Person 3)
+
+### `GET /api/alerts`
+Query and filter security alerts with pagination.
+- **Query Params**: `page` (default 1), `page_size`/`limit` (default 50), `severity`, `threat_category`, `status`, `source_ip`, `asset_id`.
+- **Response**: `PaginatedAlertsResponse`
+
+### `GET /api/alerts/{alert_id}`
+Retrieve a specific security alert by ID.
+- **Response**: `SecurityAlertResponse`
+
+### `PATCH /api/alerts/{alert_id}`
+Update an alert's status (`acknowledged`, `investigating`, `resolved`) or analyst summary.
+- **Request Body**: `SecurityAlertUpdate`
+- **Response**: `SecurityAlertResponse`
+
+---
+
+## 12. Threat Intelligence APIs (Person 3)
+
+### `GET /api/intelligence/overview`
+Tenant threat posture metrics, severity breakdown, top MITRE techniques, and kill chain progression.
+
+### `GET /api/intelligence/attackers/{attacker_id}/narrative`
+Synthesized plain-English attack story, sophistication tier, observed stages, and recommended incident response actions.
+
+### `GET /api/intelligence/attackers/{attacker_id}/timeline`
+Chronological milestone events recorded against deceptive assets for the specified attacker.
+
+### `GET /api/intelligence/mitre-matrix`
+ATT&CK Enterprise matrix tactics and technique distribution with confidence scores.
+
+### `GET /api/intelligence/correlation/sequences`
+Multi-stage cross-asset attack sequences with kill-chain progression stages.
+
+---
+
+*Last updated: November 2026 — DRISTHI Person 3 Threat Detection & Intelligence Engine*

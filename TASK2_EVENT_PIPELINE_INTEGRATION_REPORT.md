@@ -152,3 +152,4 @@ def threat_detection_hook(event: IntelligenceEvent) -> None:
 # Register listener globally or for a specific tenant:
 pipeline_mgr.consumer.subscribe(threat_detection_hook, tenant_id=None)
 ```
+

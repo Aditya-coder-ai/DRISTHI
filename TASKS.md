@@ -101,11 +101,19 @@
   - [x] Implement 13 automated verification tests in `backend/tests/threat_intelligence/test_event_pipeline.py`.
   - [x] Verify complete system test suite: **189 / 189 tests passing (100%)**.
 
-- [ ] **Task 3 — Threat Detection & Behavioral Analysis Engine**
-  - [ ] Implement suspicious behavior analysis rules (SSH brute force, FTP traversal, Web probing, DB enumeration).
-  - [ ] Implement cross-asset correlation engine.
-  - [ ] Implement dynamic risk scoring engine (0-100).
-  - [ ] Implement MITRE ATT&CK mapping engine.
-  - [ ] Implement attacker profiling and kill-chain narrative generator.
-  - [ ] Implement alert generation and deduplication.
+- [x] **Task 3 — Threat Detection & Behavioral Analysis Engine**
+  - [x] Implement configurable rule-based detection framework (SSH, FTP, HTTP, Database, Honeytokens) in `backend/app/threat_intelligence/detection/`.
+  - [x] Implement multi-asset, cross-service correlation engine and kill-chain stages in `backend/app/threat_intelligence/correlation/engine.py`.
+  - [x] Implement explainable 0–100 dynamic risk scoring engine with multi-factor breakdown in `backend/app/threat_intelligence/risk/scorer.py`.
+  - [x] Implement deep MITRE ATT&CK enterprise mapping engine with confidence scores in `backend/app/threat_intelligence/mitre/mapper.py`.
+  - [x] Implement behavioral attacker profiler with sophistication classification and activity timelines in `backend/app/threat_intelligence/profiling/profiler.py`.
+  - [x] Implement structured alert generation, 5-minute sliding window deduplication, and WebSocket dispatch in `backend/app/threat_intelligence/alerts/engine.py`.
+  - [x] Implement master `ThreatIntelligenceOrchestrator` in `backend/app/threat_intelligence/orchestrator.py`.
+  - [x] Implement `SecurityAlert` database model and Alembic migration `0008_security_alerts.py`.
+  - [x] Implement REST APIs: `GET /api/alerts`, `GET /api/alerts/{id}`, `PATCH /api/alerts/{id}`.
+  - [x] Implement Threat Intelligence APIs: `/api/intelligence/overview`, `/api/intelligence/attackers/{id}/timeline`, `/api/intelligence/attackers/{id}/narrative`, `/api/intelligence/mitre-matrix`, `/api/intelligence/correlation/sequences`.
+  - [x] Enforce tenant isolation in `TenantDataAccess` for security alerts with `CrossTenantAccessDeniedException`.
+  - [x] Implement automated test suites: 17 detection tests (`test_detection_engine.py`) + 7 API tests (`test_threat_intelligence_api.py`) + 13 pipeline tests (`test_event_pipeline.py`).
+  - [x] Verify complete system test suite: **213 / 213 tests passing (100%)**.
+  - [x] Author `PERSON4_DASHBOARD_INTELLIGENCE_GUIDE.md` for Person 4 React frontend dashboard integration.
 

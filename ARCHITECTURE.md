@@ -96,10 +96,73 @@
 |  ├── Dead-Letter Quarantine Buffer (malformed payload auditing)                   |
 |  └── Subscriber & EventListener Registry                                          |
 |         │                                                                         |
-|         ├──> Module A: Event Analysis Engine (Task 3)                             |
-|         ├──> Module B: Cross-Asset Correlation (Task 3)                           |
-|         └──> Module C: Dynamic Risk Scorer (Task 3)                               |
+|         ▼                                                                         |
+|  [ThreatIntelligenceOrchestrator]                                                 |
+|  ├── Module A: Rule-Based Threat Detection (SSH, FTP, HTTP, DB, Honeytokens)      |
+|  ├── Module B: Cross-Asset Event Correlation (7 Kill-Chain stages & narratives)   |
+|  ├── Module C: Dynamic Risk Scorer (0.0 - 100.0 multi-factor explainable score)   |
+|  ├── Module D: Deep MITRE ATT&CK Mapping (Enterprise matrix techniques & tokens)  |
+|  ├── Module E: Attacker Profiling Engine (Sophistication classifier & timelines)  |
+|  └── Module F: Alert Generation & Deduplication (Sliding window & WS broadcast)   |
 +-----------------------------------------------------------------------------------+
 ```
+
+## 4. Threat Intelligence Engine Modules (Person 3)
+
+### Module A — Rule-Based Detection Engine
+- Operates on normalized `IntelligenceEvent` stream with configurable per-rule thresholds and time windows.
+- Covers:
+  - **SSH**: Brute-force (`RULE-SSH-001`), Privileged commands (`RULE-SSH-002`), Multi-account spraying (`RULE-SSH-003`).
+  - **FTP**: Brute-force (`RULE-FTP-001`), Path traversal (`RULE-FTP-002`), Planted decoy download (`RULE-FTP-003`).
+  - **HTTP**: Sensitive path probing (`RULE-WEB-001`), Injection syntax (`RULE-WEB-002`), Admin brute-force (`RULE-WEB-003`).
+  - **Database**: Auth brute-force (`RULE-DB-001`), Table enumeration (`RULE-DB-002`), Decoy schema access (`RULE-DB-003`).
+  - **Honeytokens**: Monitored canary trigger (`RULE-HT-001`), Cross-service credential reuse (`RULE-HT-002`).
+- Per-rule cooldown deduplication prevents alert floods while preserving multi-tenant isolation.
+
+### Module B — Cross-Asset Event Correlation Engine
+- Aggregates events per adversary IP across assets and services over a sliding 60-minute window.
+- Maps adversary actions to cyber kill-chain stages:
+  1. `RECONNAISSANCE` (web scanner, directory listing)
+  2. `INITIAL_ACCESS` (honeypot authentication)
+  3. `EXECUTION` (shell or query execution)
+  4. `DISCOVERY` (enumeration commands, table metadata)
+  5. `CREDENTIAL_ACCESS` (honeytoken triggers, password files)
+  6. `LATERAL_MOVEMENT` (cross-asset credential reuse)
+  7. `EXFILTRATION` (decoy file downloads)
+- Automatically synthesizes plain-English attack narratives summarizing stages, assets, and tactics.
+
+### Module C — Dynamic Risk Scoring Engine
+- Computes bounded `0.0 - 100.0` risk scores with explainable component breakdowns:
+  - Base Severity: Low (10 pts), Medium (30 pts), High (65 pts), Critical (90 pts)
+  - Velocity Multiplier: Bonus for repeated interactions (>3 events: +8, >10 events: +15)
+  - Cross-Asset Breadth: Bonus for touching multiple decoy services (2 services: +8, >=3 services: +15)
+  - Canary Activation: Direct honeytoken activation (+30 pts)
+  - Kill-Chain Progression: Lateral movement or exfiltration (+15 pts)
+
+### Module D — Deep MITRE ATT&CK Mapping
+- Classifies events against official Enterprise ATT&CK matrix techniques:
+  - `T1110.001`: Password Guessing
+  - `T1110.003`: Password Spraying
+  - `T1078`: Valid Accounts
+  - `T1059.004`: Unix Shell Execution
+  - `T1082`: System Information Discovery
+  - `T1083`: File and Directory Discovery
+  - `T1048`: Exfiltration Over Alternative Protocol
+  - `T1190`: Exploit Public-Facing Application
+  - `T1046`: Network Service Discovery
+  - `T1552.001`: Credentials in Files
+
+### Module E — Attacker Profiling Engine
+- Classifies threat actor sophistication into 4 empirical tiers:
+  - `Script Kiddie`: Basic single-asset failed attempts.
+  - `Opportunistic Scanner`: Multi-service or high-volume automated probing.
+  - `Targeted Intruder`: Reaches execution or exfiltration stages.
+  - `Advanced Persistent Threat (APT)`: Achieves lateral movement combined with execution or exfiltration.
+- Tracks chronological milestones and activity trajectories (`escalating`, `stable`, `declining`).
+
+### Module F — Alert Generation & Deduplication Engine
+- Groups related detection signals within a 5-minute sliding window `(tenant_id, source_ip, category)`.
+- Updates event counts and upgrades severity without generating duplicate alert noise.
+- Atomically persists to `security_alerts` table and dispatches `NEW_ALERT` events over `/ws/events`.
 
 

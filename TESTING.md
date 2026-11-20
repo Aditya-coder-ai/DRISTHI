@@ -45,13 +45,38 @@
   - Subscriber listener registration and tenant-filtered dispatch.
   - Batch accounting and graceful consumer shutdown/flush.
   - End-to-end live ingestion from `/api/events` to `ThreatEventConsumer`.
+- `test_detection_engine.py`: Comprehensive test suite verifying:
+  - SSH brute-force, privileged command, and user spraying detection.
+  - FTP brute-force, path traversal, and decoy download detection.
+  - HTTP sensitive path scanning, SQL injection, and web brute-force detection.
+  - Database brute-force, table enumeration, and sensitive schema detection.
+  - Honeytoken canary trigger and cross-service credential reuse lateral movement.
+  - Multi-tenant isolation and rule cooldown deduplication.
+  - Rule enable/disable configuration.
+- `test_threat_intelligence_api.py`: Verification of REST APIs and Orchestrator:
+  - End-to-end processing: Ingestion $\to$ Detection $\to$ Correlation $\to$ Risk Scoring $\to$ MITRE Mapping $\to$ Attacker Profiling $\to$ Alert Generation.
+  - `GET /api/alerts`: pagination, severity/category/status filters, `limit` parameter.
+  - `GET /api/alerts/{id}` and `PATCH /api/alerts/{id}` with cross-tenant 403 enforcement.
+  - `GET /api/intelligence/overview`: posture KPI metrics, severity and kill-chain breakdowns.
+  - `GET /api/intelligence/attackers/{id}/narrative` & `timeline`.
+  - `GET /api/intelligence/mitre-matrix` & `/api/intelligence/correlation/sequences`.
 
 ---
 
-## 3. Running Tests
+## 3. Test Verification Baseline
+- **Total Tests**: 213
+- **Passing**: 213 (100%)
+- **Failing**: 0
+- **Deception Infrastructure (Person 1)**: 61 passed
+- **Central Backend & Persistence (Person 2)**: 115 passed
+- **Threat Intelligence & Detection (Person 3)**: 37 passed
+
+---
+
+## 4. Running Tests
 Run the entire suite with:
 ```powershell
-.venv\Scripts\python.exe -m pytest tests/ backend/tests/ -v
+.\.venv\Scripts\python.exe -m pytest tests/ backend/tests/ -v
 ```
 
 

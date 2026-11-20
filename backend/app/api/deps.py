@@ -77,3 +77,8 @@ def get_threat_consumer():
     from backend.app.threat_intelligence.pipeline import EventPipelineManager
     return EventPipelineManager.get_instance().consumer
 
+
+def get_threat_orchestrator():
+    from backend.app.threat_intelligence.orchestrator import ThreatIntelligenceOrchestrator
+    return ThreatIntelligenceOrchestrator.get_instance()
+

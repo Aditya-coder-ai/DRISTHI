@@ -50,4 +50,12 @@
 - **Decision**: Implement a decoupled, in-process event consumer (`ThreatEventConsumer`) and singleton orchestrator (`EventPipelineManager`) in `backend/app/threat_intelligence/`. It normalizes incoming events into an immutable `IntelligenceEvent` envelope that strictly preserves untouched raw payloads, context metadata, and tenant IDs. In-memory queues and checkpoints are partitioned per-tenant. Bounded LRU deduplication prevents reprocessing at-least-once deliveries. A non-blocking hook in `IngestionService` dispatches events post-commit, with database replay fallback for recovery after downtime.
 - **Consequence**: Zero-overhead real-time event streaming into Person 3, total isolation between tenants, and a clean subscriber interface for subsequent threat detection modules (Task 3) with zero breaking changes to existing components.
 
+## ADR 011: Multi-Factor Explainable Dynamic Risk Scoring and Alert Deduplication
+- **Context**: Security analysts require explainable, defensible alert severity ratings. High-velocity attacks can generate thousands of redundant alerts, overwhelming operators.
+- **Decision**: 
+  1. Implement a 0.0–100.0 bounded dynamic risk scoring model (`DynamicRiskScorer`) incorporating base severity, attack velocity bonus, cross-asset breadth, honeytoken hits, and kill-chain stage progression with explicit human-readable rationale strings.
+  2. Implement a 5-minute sliding window alert grouping engine (`AlertGenerationEngine`) keyed by `(tenant_id, source_ip, threat_category)`. Consecutive hits update the existing alert's event list, timestamp, and severity without generating duplicate alert noise.
+  3. Maintain strict tenant boundaries using SQLAlchemy query filters and raise `CrossTenantAccessDeniedException` (HTTP 403) on cross-tenant alert retrieval or updates.
+- **Consequence**: Dramatically reduced alert fatigue for Person 4 dashboard users, transparent score explainability, and guaranteed tenant isolation.
+
 
