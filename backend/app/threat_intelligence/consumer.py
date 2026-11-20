@@ -267,3 +267,4 @@ class ThreatEventConsumer:
         with self._lock:
             self._is_active = True
             logger.info("ThreatEventConsumer started.")
+

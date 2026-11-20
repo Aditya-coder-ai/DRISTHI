@@ -212,3 +212,4 @@ class IntelligenceEventNormalizer:
         except Exception as exc:
             logger.error("Error normalizing event (event_id=%s): %s", raw_dict.get("event_id"), exc)
             return None
+

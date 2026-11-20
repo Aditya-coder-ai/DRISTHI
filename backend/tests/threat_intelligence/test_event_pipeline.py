@@ -603,3 +603,4 @@ def test_e2e_ingestion_service_to_threat_consumer(client: TestClient):
     # Verify subscriber was notified
     assert len(captured_events) == 1
     assert captured_events[0].event_id == "evt-e2e-live-01"
+

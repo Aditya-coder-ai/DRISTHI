@@ -156,3 +156,4 @@ class ConsumerHealthStats(BaseModel):
     total_errors: int = 0
     registered_subscribers: int = 0
     last_event_timestamp: Optional[datetime] = None
+

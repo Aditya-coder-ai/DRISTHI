@@ -163,3 +163,4 @@ class EventPipelineManager:
 
     def start(self) -> None:
         self.consumer.start()
+
