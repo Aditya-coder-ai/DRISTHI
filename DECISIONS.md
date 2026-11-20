@@ -45,3 +45,9 @@
 - **Decision**: Route all three paths to the same unified `ingest_events` controller in `backend/app/api/routes/ingestion.py`.
 - **Consequence**: Complete forward and backward compatibility across all modules and tests.
 
+## ADR 010: Person 3 Threat Intelligence Event Consumption Pipeline & Normalization Layer
+- **Context**: Person 3's Threat Intelligence Engine requires a reliable, tenant-aware event consumption stream from Person 2's ingestion pipeline without altering Person 1 honeypot telemetry or Person 2 database models.
+- **Decision**: Implement a decoupled, in-process event consumer (`ThreatEventConsumer`) and singleton orchestrator (`EventPipelineManager`) in `backend/app/threat_intelligence/`. It normalizes incoming events into an immutable `IntelligenceEvent` envelope that strictly preserves untouched raw payloads, context metadata, and tenant IDs. In-memory queues and checkpoints are partitioned per-tenant. Bounded LRU deduplication prevents reprocessing at-least-once deliveries. A non-blocking hook in `IngestionService` dispatches events post-commit, with database replay fallback for recovery after downtime.
+- **Consequence**: Zero-overhead real-time event streaming into Person 3, total isolation between tenants, and a clean subscriber interface for subsequent threat detection modules (Task 3) with zero breaking changes to existing components.
+
+

@@ -81,3 +81,31 @@
   - [x] Update `Dockerfile` and `docker-compose.yml` to define the full stack including `central-backend`.
   - [x] Re-run complete 96-test automated suite (100% passing).
   - [x] Generate definitive `DRISTHI_COMPLETE_SYSTEM_HEALTH_REPORT.md`.
+
+---
+
+# Person 3 — Threat Detection & Intelligence Engine Tasks
+
+- [x] **Task 1 — Architecture Inspection & Integration Readiness**
+  - [x] Complete repository audit of Person 1 honeypots and Person 2 backend pipeline.
+  - [x] Verify existing SecurityEvent schema, database models, and API contracts.
+  - [x] Establish automated test baseline (176 tests passing).
+  - [x] Formulate comprehensive 7-module implementation roadmap.
+
+- [x] **Task 2 — Event Pipeline Integration**
+  - [x] Implement normalized internal `IntelligenceEvent` envelope preserving complete untouched raw payload and forensic metadata (`backend/app/threat_intelligence/schemas.py`).
+  - [x] Implement multi-protocol `IntelligenceEventNormalizer` supporting SSH, FTP, Web, Database, and Honeytoken triggers (`backend/app/threat_intelligence/normalizer.py`).
+  - [x] Implement thread-safe, tenant-isolated `ThreatEventConsumer` with bounded LRU deduplication, per-tenant monotonic checkpoints, and dead-letter buffering (`backend/app/threat_intelligence/consumer.py`).
+  - [x] Implement `EventPipelineManager` singleton with post-commit real-time ingestion hooks and database replay recovery (`backend/app/threat_intelligence/pipeline.py`).
+  - [x] Integrate non-blocking hook in Person 2's `IngestionService.ingest_payload`.
+  - [x] Implement 13 automated verification tests in `backend/tests/threat_intelligence/test_event_pipeline.py`.
+  - [x] Verify complete system test suite: **189 / 189 tests passing (100%)**.
+
+- [ ] **Task 3 — Threat Detection & Behavioral Analysis Engine**
+  - [ ] Implement suspicious behavior analysis rules (SSH brute force, FTP traversal, Web probing, DB enumeration).
+  - [ ] Implement cross-asset correlation engine.
+  - [ ] Implement dynamic risk scoring engine (0-100).
+  - [ ] Implement MITRE ATT&CK mapping engine.
+  - [ ] Implement attacker profiling and kill-chain narrative generator.
+  - [ ] Implement alert generation and deduplication.
+

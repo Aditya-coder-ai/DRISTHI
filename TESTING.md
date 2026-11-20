@@ -33,6 +33,19 @@
 ### D. Live End-to-End Inter-Service Tests (`backend/tests/e2e/`)
 - `test_collector_to_backend_e2e.py`: Person 1's `CollectorDaemon` and `EventForwarder` transmitting live batches to the FastAPI backend, verifying end-to-end database persistence and status updates.
 
+### E. Person 3 Threat Intelligence Pipeline Tests (`backend/tests/threat_intelligence/`)
+- `test_event_pipeline.py`: Comprehensive test suite verifying:
+  - Event consumption from all deception sources (SSH, FTP, Web, Database).
+  - Honeytoken and canary triggers with credential reuse tracking.
+  - Full metadata and untouched raw payload preservation.
+  - Multi-tenant isolation (zero leakage between distinct tenant queues).
+  - Bounded LRU deduplication.
+  - Malformed payload handling and dead-letter queueing.
+  - Database replay from checkpoints for disconnection recovery.
+  - Subscriber listener registration and tenant-filtered dispatch.
+  - Batch accounting and graceful consumer shutdown/flush.
+  - End-to-end live ingestion from `/api/events` to `ThreatEventConsumer`.
+
 ---
 
 ## 3. Running Tests
@@ -40,4 +53,5 @@ Run the entire suite with:
 ```powershell
 .venv\Scripts\python.exe -m pytest tests/ backend/tests/ -v
 ```
+
 

@@ -73,4 +73,33 @@
    - Update `attacker_profiles` aggregate (observed commands, attempted usernames, highest severity).
 7. **Persist**: Atomically commit event, session, profile, and MITRE records in a single database transaction.
 8. **Broadcast**: Push sanitized real-time JSON payload to active WebSocket clients on `/ws/events`.
+9. **Threat Intelligence Consumption (Person 3)**: Dispatches persisted event batches to `EventPipelineManager` for normalization into `IntelligenceEvent`, tenant-isolated buffering, LRU deduplication, and subscriber dispatch.
+
+## 3. Threat Intelligence Pipeline (Person 3)
+
+```text
++-----------------------------------------------------------------------------------+
+|               THREAT DETECTION & INTELLIGENCE PIPELINE (Person 3)                 |
+|                                                                                   |
+|  [Ingestion Hook] / [Database Replay Engine]                                      |
+|         │                                                                         |
+|         ▼                                                                         |
+|  [IntelligenceEventNormalizer]                                                    |
+|         │ (Strict schema normalization, categorical classification, raw payload)  |
+|         ▼                                                                         |
+|  [LRU Deduplication Filter] (50,000 capacity UUID cache)                          |
+|         │                                                                         |
+|         ▼                                                                         |
+|  [ThreatEventConsumer]                                                            |
+|  ├── Tenant-Isolated Queues (tenant_id partition: alpha, bravo, apex)             |
+|  ├── High-Water Mark Checkpoints (monotonic timestamp recovery tracking)          |
+|  ├── Dead-Letter Quarantine Buffer (malformed payload auditing)                   |
+|  └── Subscriber & EventListener Registry                                          |
+|         │                                                                         |
+|         ├──> Module A: Event Analysis Engine (Task 3)                             |
+|         ├──> Module B: Cross-Asset Correlation (Task 3)                           |
+|         └──> Module C: Dynamic Risk Scorer (Task 3)                               |
++-----------------------------------------------------------------------------------+
+```
+
 
