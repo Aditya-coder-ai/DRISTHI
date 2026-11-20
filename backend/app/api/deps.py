@@ -67,3 +67,13 @@ def get_honeytoken_service(
 ) -> HoneytokenService:
     return HoneytokenService(db, tenant_id=tenant_id)
 
+
+def get_event_pipeline():
+    from backend.app.threat_intelligence.pipeline import EventPipelineManager
+    return EventPipelineManager.get_instance()
+
+
+def get_threat_consumer():
+    from backend.app.threat_intelligence.pipeline import EventPipelineManager
+    return EventPipelineManager.get_instance().consumer
+

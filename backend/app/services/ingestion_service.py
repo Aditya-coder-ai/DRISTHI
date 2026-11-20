@@ -46,6 +46,7 @@ class IngestionService:
         duplicates_skipped = 0
         errors = []
         persisted_events = []
+        persisted_full_events = []
 
         for raw_item in raw_events:
             processed += 1
@@ -128,6 +129,7 @@ class IngestionService:
                     self.db.add(mitre_model)
 
                 persisted += 1
+                persisted_full_events.append(event_model.to_dict())
                 persisted_events.append({
                     "event_id": event_create.event_id,
                     "tenant_id": event_create.tenant_id,
@@ -176,6 +178,14 @@ class IngestionService:
                 WebhookDeliveryService.dispatch_async(p_evt)
             except Exception as w_exc:
                 logger.error("Webhook dispatch failed safely: %s", w_exc)
+
+        # 9. Feed committed events to Person 3's Threat Intelligence Event Pipeline
+        if persisted_full_events:
+            try:
+                from backend.app.threat_intelligence.pipeline import EventPipelineManager
+                EventPipelineManager.get_instance().ingest_raw_batch(persisted_full_events)
+            except Exception as pi_exc:
+                logger.error("Threat intelligence pipeline ingestion hook error: %s", pi_exc)
 
         logger.info(
             "Batch ingestion finished: processed=%d, persisted=%d, duplicates_skipped=%d, errors=%d",
