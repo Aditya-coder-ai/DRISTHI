@@ -24,9 +24,11 @@ from backend.app.api.routes import (
     webhooks,
     breadcrumbs,
     incidents,
+    ingest_tokens,
 )
 from backend.app.core.config import settings
 from backend.app.core.exceptions import DrishtiException
+from backend.app.core.ingest_auth import IngestTokenBoundaryMiddleware
 from backend.app.core.logging import logger
 from backend.app.database.connection import init_db
 
@@ -52,6 +54,9 @@ app = FastAPI(
     redoc_url="/redoc",
     openapi_url="/openapi.json",
 )
+
+# Write-only, asset-scoped IngestToken enforcement boundary
+app.add_middleware(IngestTokenBoundaryMiddleware)
 
 # CORS Configuration
 app.add_middleware(
@@ -97,6 +102,7 @@ app.include_router(integrations.router, prefix=settings.API_V1_PREFIX, tags=["In
 app.include_router(webhooks.router, prefix=settings.API_V1_PREFIX, tags=["Webhooks"])
 app.include_router(breadcrumbs.router, prefix="/api/v1", tags=["Breadcrumb Graph"])
 app.include_router(incidents.router, prefix="/api/v1", tags=["Incidents"])
+app.include_router(ingest_tokens.router, prefix="/api/v1", tags=["Ingest Tokens & Bundles"])
 app.include_router(websocket.router, tags=["WebSockets"])
 
 

@@ -112,6 +112,11 @@ class CollectorDaemon:
         self.start_time = time.time()
         logger.info("Collector daemon loop started (flush_interval=%.1fs)", self.flush_interval)
 
+        # Opt-in auto-registration when running with a write-only ingest token
+        if getattr(self.forwarder, "ingest_token", None):
+            self.forwarder.register_deployment()
+            self.forwarder.send_heartbeat(status="active")
+
         try:
             while self._running:
                 self.process_cycle()

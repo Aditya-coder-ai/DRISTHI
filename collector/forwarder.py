@@ -26,13 +26,34 @@ class EventForwarder:
         self,
         api_url: Optional[str] = None,
         api_key: Optional[str] = None,
+        ingest_token: Optional[str] = None,
+        backend_base_url: Optional[str] = None,
+        persona: Optional[str] = None,
+        version: Optional[str] = None,
+        environment: Optional[str] = None,
+        asset_id: Optional[str] = None,
+        deployment_id: Optional[str] = None,
         batch_size: Optional[int] = None,
         retry_limit: Optional[int] = None,
         timeout: float = 5.0,
         retry_queue: Optional[RetryQueue] = None,
     ):
-        self.api_url = api_url or settings.BACKEND_API_URL
-        self.api_key = api_key or settings.BACKEND_API_KEY
+        self.ingest_token = ingest_token if ingest_token is not None else settings.DRISHTI_INGEST_TOKEN
+        self.backend_base_url = (
+            (backend_base_url or settings.DRISHTI_BACKEND_URL or "").rstrip("/") or None
+        )
+        if api_url:
+            self.api_url = api_url
+        elif self.ingest_token and self.backend_base_url:
+            self.api_url = f"{self.backend_base_url}/api/v1/events/ingest"
+        else:
+            self.api_url = settings.BACKEND_API_URL
+        self.api_key = api_key if api_key is not None else settings.BACKEND_API_KEY
+        self.persona = persona if persona is not None else settings.DRISHTI_PERSONA
+        self.version = version or settings.DRISHTI_VERSION
+        self.environment = environment or settings.DRISHTI_ENVIRONMENT
+        self.asset_id = asset_id or settings.DRISHTI_ASSET_ID
+        self.deployment_id = deployment_id or settings.DRISHTI_DEPLOYMENT_ID
         self.batch_size = batch_size or settings.EVENT_BATCH_SIZE
         self.retry_limit = retry_limit or settings.RETRY_LIMIT
         self.timeout = timeout
@@ -43,10 +64,67 @@ class EventForwarder:
             "Content-Type": "application/json",
             "User-Agent": "Drishti-Deception-Collector/1.0",
         }
-        if self.api_key:
+        if self.ingest_token:
+            headers["X-Drishti-Ingest-Token"] = self.ingest_token
+        elif self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
             headers["X-API-Key"] = self.api_key
         return headers
+
+    def register_deployment(self) -> bool:
+        """Auto-registers the forwarder's persona and version using X-Drishti-Ingest-Token."""
+        if not self.ingest_token or not self.backend_base_url:
+            return False
+        if not self.asset_id or not self.deployment_id:
+            logger.debug("Skipping auto-registration: asset_id or deployment_id not configured")
+            return False
+
+        register_url = f"{self.backend_base_url}/api/v1/deployments/register"
+        asset_type = "ssh_honeypot"
+        if self.persona == "corporate-file-drop":
+            asset_type = "ftp_honeypot"
+        payload = {
+            "deployment_id": self.deployment_id,
+            "asset_id": self.asset_id,
+            "asset_type": asset_type,
+            "environment": self.environment,
+            "version": self.version,
+            "deploy_metadata": {"persona": self.persona} if self.persona else {},
+        }
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.post(register_url, json=payload, headers=self._get_headers())
+                if resp.status_code in (200, 201):
+                    logger.info(
+                        "Registered deployment %s (persona=%s, version=%s)",
+                        self.deployment_id,
+                        self.persona,
+                        self.version,
+                    )
+                    return True
+                logger.warning("Deployment auto-registration rejected (HTTP %d)", resp.status_code)
+        except Exception as exc:
+            logger.warning("Deployment auto-registration failed safely: %s", exc)
+        return False
+
+    def send_heartbeat(self, status: str = "active") -> bool:
+        """Sends a write-only deployment heartbeat using X-Drishti-Ingest-Token."""
+        if not self.ingest_token or not self.backend_base_url or not self.deployment_id:
+            return False
+        heartbeat_url = f"{self.backend_base_url}/api/v1/deployments/heartbeat"
+        payload = {
+            "deployment_id": self.deployment_id,
+            "status": status,
+            "version": self.version,
+            "deploy_metadata": {"persona": self.persona} if self.persona else {},
+        }
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                resp = client.post(heartbeat_url, json=payload, headers=self._get_headers())
+                return resp.status_code in (200, 201)
+        except Exception as exc:
+            logger.debug("Heartbeat failed safely: %s", exc)
+            return False
 
     def send_event(self, event: SecurityEvent) -> bool:
         """Send a single SecurityEvent to the backend. Enqueues in retry queue if failed."""

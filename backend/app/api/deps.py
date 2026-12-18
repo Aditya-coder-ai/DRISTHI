@@ -1,7 +1,7 @@
 """FastAPI Dependency Injection helpers."""
 
 from typing import Generator, Optional
-from fastapi import Depends, Header, Query
+from fastapi import Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 from backend.app.core.config import settings
 from backend.app.database.connection import get_db
@@ -17,10 +17,26 @@ from backend.app.services.tenant_service import TenantService
 
 
 def get_current_tenant(
+    request: Request,
     x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
     tenant_id: Optional[str] = Query(None),
 ) -> str:
-    """Extracts tenant context from X-Tenant-ID header, query parameter, or defaults to platform tenant."""
+    """Extracts tenant context from IngestToken (if present), X-Tenant-ID header, query parameter, or default tenant."""
+    ingest_ctx = getattr(request.state, "ingest_token", None)
+    if ingest_ctx:
+        token_tenant = ingest_ctx["tenant_id"]
+        if x_tenant_id and x_tenant_id.strip() and x_tenant_id.strip() != token_tenant:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Ingest token cannot act on behalf of a different tenant",
+            )
+        if tenant_id and tenant_id.strip() and tenant_id.strip() != token_tenant:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Ingest token cannot act on behalf of a different tenant",
+            )
+        return token_tenant
+
     if x_tenant_id and x_tenant_id.strip():
         return x_tenant_id.strip()
     if tenant_id and tenant_id.strip():
