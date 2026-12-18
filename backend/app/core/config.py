@@ -80,6 +80,12 @@ class BackendSettings(BaseSettings):
     STRIPE_WEBHOOK_SECRET: Optional[str] = None
     STRIPE_WEBHOOK_TOLERANCE_SECONDS: int = int(os.getenv("STRIPE_WEBHOOK_TOLERANCE_SECONDS", "300"))
 
+    # Cross-Service Breadcrumb Lateral Movement Correlation Settings
+    BREADCRUMB_CORRELATION_WINDOW_SECONDS: int = int(os.getenv("BREADCRUMB_CORRELATION_WINDOW_SECONDS", "86400"))
+    BREADCRUMB_ALLOW_CROSS_IP_CORRELATION: bool = os.getenv(
+        "BREADCRUMB_ALLOW_CROSS_IP_CORRELATION", "true"
+    ).lower() in ("true", "1", "yes")
+
 
 
 settings = BackendSettings()

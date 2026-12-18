@@ -26,6 +26,7 @@ from backend.app.models.event import AttackEvent
 from backend.app.models.honeytoken import Honeytoken
 from backend.app.models.integration import IntegrationConfig
 from backend.app.models.webhook_delivery import WebhookDelivery
+from backend.app.models.breadcrumb import BreadcrumbLink, LateralMovementIncident
 from backend.app.models.session import AttackerSession
 from backend.app.schemas.asset import AssetCreate, AssetUpdate, AssetStatus, VALID_STATUS_TRANSITIONS
 from backend.app.schemas.deployment import (
@@ -951,3 +952,58 @@ class TenantDataAccess:
             "retrying": retrying,
             "success_rate": success_rate,
         }
+
+    # --------------------------------------------------------------------------
+    # Cross-Service Breadcrumb Graph Operations
+    # --------------------------------------------------------------------------
+
+    def get_breadcrumb(self, link_id: str) -> Optional[BreadcrumbLink]:
+        """Fetch a breadcrumb link by ID, rejecting cross-tenant attempts."""
+        from backend.app.services.breadcrumb_service import BreadcrumbService
+
+        return BreadcrumbService(self.db, self.tenant_id).get_breadcrumb(link_id)
+
+    def create_breadcrumb(self, payload):
+        """Create a tenant-isolated breadcrumb link and return (link, honeytoken, artifact)."""
+        from backend.app.services.breadcrumb_service import BreadcrumbService
+
+        return BreadcrumbService(self.db, self.tenant_id).create_breadcrumb(payload)
+
+    def get_breadcrumb_graph(
+        self,
+        status_filter: Optional[str] = None,
+        include_unlinked_assets: bool = True,
+    ) -> dict:
+        """Return tenant-scoped breadcrumb graph payload."""
+        from backend.app.services.breadcrumb_service import BreadcrumbService
+
+        return BreadcrumbService(self.db, self.tenant_id).get_graph(
+            status_filter=status_filter,
+            include_unlinked_assets=include_unlinked_assets,
+        )
+
+    def delete_breadcrumb(self, link_id: str, hard_delete: bool = False) -> bool:
+        """Revoke or delete a breadcrumb link with strict tenant isolation."""
+        from backend.app.services.breadcrumb_service import BreadcrumbService
+
+        return BreadcrumbService(self.db, self.tenant_id).delete_breadcrumb(
+            link_id=link_id,
+            hard_delete=hard_delete,
+        )
+
+    def list_lateral_movement_incidents(
+        self,
+        page: int = 1,
+        page_size: int = 20,
+        breadcrumb_link_id: Optional[str] = None,
+        source_ip: Optional[str] = None,
+    ) -> Tuple[List[LateralMovementIncident], int]:
+        """List lateral movement incidents strictly scoped to self.tenant_id."""
+        from backend.app.services.breadcrumb_service import BreadcrumbService
+
+        return BreadcrumbService(self.db, self.tenant_id).list_incidents(
+            page=page,
+            page_size=page_size,
+            breadcrumb_link_id=breadcrumb_link_id,
+            source_ip=source_ip,
+        )
