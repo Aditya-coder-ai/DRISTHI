@@ -129,10 +129,16 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             webhook_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='webhook_deliveries'")).scalar()
             assert webhook_count == 1
 
+            # Verify breadcrumb_links and lateral_movement_incidents tables from 0008 migration
+            breadcrumb_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='breadcrumb_links'")).scalar()
+            assert breadcrumb_count == 1
+            incidents_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='lateral_movement_incidents'")).scalar()
+            assert incidents_count == 1
+
         # 4. Downgrade back to 0001_initial_schema to verify clean reversal
         command.downgrade(alembic_cfg, "0001_initial_schema")
 
-        # Verify tenants, deceptive_assets, honeytokens, deployments, integration_configs, and webhook_deliveries tables dropped
+        # Verify tenants, deceptive_assets, honeytokens, deployments, integration_configs, webhook_deliveries, and breadcrumb tables dropped
         with engine.connect() as conn:
             tenants_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tenants'")).scalar()
             assert tenants_count == 0
@@ -146,6 +152,10 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             assert intg_dropped_count == 0
             webhook_dropped_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='webhook_deliveries'")).scalar()
             assert webhook_dropped_count == 0
+            breadcrumb_dropped_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='breadcrumb_links'")).scalar()
+            assert breadcrumb_dropped_count == 0
+            incidents_dropped_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='lateral_movement_incidents'")).scalar()
+            assert incidents_dropped_count == 0
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

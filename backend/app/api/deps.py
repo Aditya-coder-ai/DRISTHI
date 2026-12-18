@@ -8,6 +8,7 @@ from backend.app.database.connection import get_db
 from backend.app.services.analytics_service import AnalyticsService
 from backend.app.services.asset_service import AssetService
 from backend.app.services.attacker_service import AttackerService
+from backend.app.services.breadcrumb_service import BreadcrumbService
 from backend.app.services.honeytoken_service import HoneytokenService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.session_service import SessionService
@@ -66,4 +67,11 @@ def get_honeytoken_service(
     tenant_id: str = Depends(get_current_tenant),
 ) -> HoneytokenService:
     return HoneytokenService(db, tenant_id=tenant_id)
+
+
+def get_breadcrumb_service(
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_current_tenant),
+) -> BreadcrumbService:
+    return BreadcrumbService(db, tenant_id=tenant_id)
 

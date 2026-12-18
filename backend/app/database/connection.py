@@ -54,6 +54,7 @@ def init_db() -> None:
     import backend.app.models.honeytoken
     import backend.app.models.integration
     import backend.app.models.webhook_delivery
+    import backend.app.models.breadcrumb
     import backend.app.models.event
     import backend.app.models.session
     import backend.app.models.attacker
