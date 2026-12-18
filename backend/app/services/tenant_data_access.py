@@ -27,6 +27,7 @@ from backend.app.models.honeytoken import Honeytoken
 from backend.app.models.integration import IntegrationConfig
 from backend.app.models.webhook_delivery import WebhookDelivery
 from backend.app.models.breadcrumb import BreadcrumbLink, LateralMovementIncident
+from backend.app.models.incident import Incident
 from backend.app.models.session import AttackerSession
 from backend.app.schemas.asset import AssetCreate, AssetUpdate, AssetStatus, VALID_STATUS_TRANSITIONS
 from backend.app.schemas.deployment import (
@@ -1007,3 +1008,69 @@ class TenantDataAccess:
             breadcrumb_link_id=breadcrumb_link_id,
             source_ip=source_ip,
         )
+
+    # --------------------------------------------------------------------------
+    # Aggregated Incident Operations (Kill-Chain Stories)
+    # --------------------------------------------------------------------------
+
+    def list_incidents(
+        self,
+        page: int = 1,
+        page_size: int = 20,
+        severity: Optional[str] = None,
+        status: Optional[str] = None,
+        attacker_ip: Optional[str] = None,
+    ) -> Tuple[List[Incident], int]:
+        """List aggregated incidents strictly scoped to self.tenant_id sorted by last_seen_at desc."""
+        query = self.db.query(Incident).filter(Incident.tenant_id == self.tenant_id)
+        if severity:
+            query = query.filter(Incident.severity == severity.strip().upper())
+        if status:
+            query = query.filter(Incident.status == status.strip().lower())
+        if attacker_ip:
+            query = query.filter(Incident.attacker_ip == attacker_ip.strip())
+
+        query = query.order_by(desc(Incident.last_seen_at))
+        total = query.count()
+        offset = (page - 1) * page_size
+        items = query.offset(offset).limit(page_size).all()
+        return items, total
+
+    def get_incident(self, incident_id: str) -> Optional[Incident]:
+        """Fetch an aggregated incident by ID, rejecting cross-tenant access."""
+        clean_id = incident_id.strip()
+        incident = self.db.query(Incident).filter(Incident.id == clean_id).first()
+        if not incident:
+            return None
+        if incident.tenant_id != self.tenant_id:
+            raise CrossTenantAccessDeniedException(
+                f"Access denied: incident '{clean_id}' belongs to another tenant"
+            )
+        return incident
+
+    def get_incident_timeline(self, incident_id: str) -> Tuple[Optional[Incident], List[AttackEvent]]:
+        """Fetch incident plus its chronological timeline of linked events."""
+        incident = self.get_incident(incident_id)
+        if not incident:
+            return None, []
+        events = (
+            self.db.query(AttackEvent)
+            .filter(
+                AttackEvent.tenant_id == self.tenant_id,
+                AttackEvent.incident_id == incident.id,
+            )
+            .order_by(asc(AttackEvent.timestamp))
+            .all()
+        )
+        return incident, events
+
+    def update_incident_status(self, incident_id: str, new_status: str) -> Optional[Incident]:
+        """Update incident status with strict tenant ownership enforcement."""
+        incident = self.get_incident(incident_id)
+        if not incident:
+            return None
+        incident.status = new_status.strip().lower()
+        incident.updated_at = datetime.now(timezone.utc)
+        self.db.commit()
+        self.db.refresh(incident)
+        return incident

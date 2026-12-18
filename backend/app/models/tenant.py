@@ -13,6 +13,7 @@ class Tenant(Base):
     name = Column(String(128), nullable=False)
     description = Column(String(256), nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
+    webhook_alert_threshold = Column(String(16), nullable=False, default="HIGH")
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
     def to_dict(self) -> Dict[str, Any]:
@@ -21,5 +22,6 @@ class Tenant(Base):
             "name": self.name,
             "description": self.description,
             "is_active": self.is_active,
+            "webhook_alert_threshold": self.webhook_alert_threshold or "HIGH",
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }

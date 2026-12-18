@@ -23,6 +23,7 @@ from backend.app.api.routes import (
     integrations,
     webhooks,
     breadcrumbs,
+    incidents,
 )
 from backend.app.core.config import settings
 from backend.app.core.exceptions import DrishtiException
@@ -95,6 +96,7 @@ app.include_router(deployments.router, prefix=settings.API_V1_PREFIX, tags=["Dep
 app.include_router(integrations.router, prefix=settings.API_V1_PREFIX, tags=["Integrations"])
 app.include_router(webhooks.router, prefix=settings.API_V1_PREFIX, tags=["Webhooks"])
 app.include_router(breadcrumbs.router, prefix="/api/v1", tags=["Breadcrumb Graph"])
+app.include_router(incidents.router, prefix="/api/v1", tags=["Incidents"])
 app.include_router(websocket.router, tags=["WebSockets"])
 
 

@@ -13,6 +13,7 @@ from backend.app.api.routes import (
     integrations,
     webhooks,
     breadcrumbs,
+    incidents,
 )
 
 __all__ = [
@@ -30,5 +31,6 @@ __all__ = [
     "integrations",
     "webhooks",
     "breadcrumbs",
+    "incidents",
 ]
 

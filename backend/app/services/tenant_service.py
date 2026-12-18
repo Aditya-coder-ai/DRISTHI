@@ -3,7 +3,7 @@
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from backend.app.models.tenant import Tenant
-from backend.app.schemas.tenant import TenantCreate
+from backend.app.schemas.tenant import TenantCreate, TenantUpdate
 
 
 class TenantService:
@@ -37,8 +37,23 @@ class TenantService:
             name=payload.name.strip(),
             description=payload.description.strip() if payload.description else None,
             is_active=True,
+            webhook_alert_threshold=(payload.webhook_alert_threshold or "HIGH").strip().upper(),
         )
         self.db.add(tenant)
+        self.db.commit()
+        self.db.refresh(tenant)
+        return tenant
+
+    def update_tenant(self, tenant_id: str, payload: TenantUpdate) -> Optional[Tenant]:
+        tenant = self.get_tenant(tenant_id)
+        if not tenant:
+            return None
+        if payload.name is not None:
+            tenant.name = payload.name.strip()
+        if payload.description is not None:
+            tenant.description = payload.description.strip() if payload.description else None
+        if payload.webhook_alert_threshold is not None:
+            tenant.webhook_alert_threshold = payload.webhook_alert_threshold.strip().upper()
         self.db.commit()
         self.db.refresh(tenant)
         return tenant

@@ -6,6 +6,7 @@ from backend.app.models.honeytoken import Honeytoken
 from backend.app.models.integration import IntegrationConfig
 from backend.app.models.webhook_delivery import WebhookDelivery
 from backend.app.models.breadcrumb import BreadcrumbLink, LateralMovementIncident
+from backend.app.models.incident import Incident
 from backend.app.models.event import AttackEvent
 from backend.app.models.session import AttackerSession
 from backend.app.models.attacker import AttackerProfile
@@ -21,6 +22,7 @@ __all__ = [
     "WebhookDelivery",
     "BreadcrumbLink",
     "LateralMovementIncident",
+    "Incident",
     "AttackEvent",
     "AttackerSession",
     "AttackerProfile",

@@ -86,6 +86,11 @@ class BackendSettings(BaseSettings):
         "BREADCRUMB_ALLOW_CROSS_IP_CORRELATION", "true"
     ).lower() in ("true", "1", "yes")
 
+    # Alert Tiering & Incident Aggregation Settings
+    INCIDENT_CORRELATION_WINDOW_SECONDS: int = int(os.getenv("INCIDENT_CORRELATION_WINDOW_SECONDS", "7200"))
+    BRUTE_FORCE_FAILURE_THRESHOLD: int = int(os.getenv("BRUTE_FORCE_FAILURE_THRESHOLD", "3"))
+    DEFAULT_WEBHOOK_ALERT_THRESHOLD: str = os.getenv("DEFAULT_WEBHOOK_ALERT_THRESHOLD", "HIGH").upper()
+
 
 
 settings = BackendSettings()

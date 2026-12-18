@@ -135,6 +135,16 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             incidents_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='lateral_movement_incidents'")).scalar()
             assert incidents_count == 1
 
+            # Verify incidents table and additive columns from 0009 migration
+            agg_incidents_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='incidents'")).scalar()
+            assert agg_incidents_count == 1
+            tenant_thresh = conn.execute(text("SELECT webhook_alert_threshold FROM tenants WHERE tenant_id = 'tenant-apex-001'")).scalar()
+            assert tenant_thresh == "HIGH"
+            evt_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(attack_events)")).fetchall()}
+            assert {"incident_id", "threat_score", "alert_tier"}.issubset(evt_cols)
+            deliv_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(webhook_deliveries)")).fetchall()}
+            assert {"incident_id", "escalated_tier"}.issubset(deliv_cols)
+
         # 4. Downgrade back to 0001_initial_schema to verify clean reversal
         command.downgrade(alembic_cfg, "0001_initial_schema")
 
@@ -156,6 +166,8 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             assert breadcrumb_dropped_count == 0
             incidents_dropped_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='lateral_movement_incidents'")).scalar()
             assert incidents_dropped_count == 0
+            agg_incidents_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='incidents'")).scalar()
+            assert agg_incidents_dropped == 0
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
