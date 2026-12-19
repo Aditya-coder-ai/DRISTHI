@@ -5,7 +5,9 @@
   "state_dim": 18,
   "context_dim": 19,
   "action_dim": 6,
-  "alpha": 4.0,
+  "alpha": 0.35,
+  "train_alpha": 4.0,
+  "eval_alpha": 0.0,
   "lambda_reg": 1.0,
   "total_updates": 8735,
   "action_counts": [
@@ -2555,13 +2557,18 @@
   "eval_metrics": {
     "policy_version": "linucb-v1",
     "algorithm": "Disjoint LinUCB",
-    "trained_at": "2026-12-19T07:04:22.067348+00:00",
+    "trained_at": "2026-12-19T08:22:47.429006+00:00",
     "seed": 42,
     "eval_seed": 100042,
     "train_episodes": 1500,
     "eval_episodes": 300,
+    "train_alpha": 4.0,
+    "eval_alpha": 0.0,
+    "serving_alpha": 0.35,
     "hyperparameters": {
-      "alpha": 4.0,
+      "train_alpha": 4.0,
+      "eval_alpha": 0.0,
+      "serving_alpha": 0.35,
       "lambda_reg": 1.0
     },
     "total_updates": 8735,
@@ -2681,5 +2688,5 @@
       }
     }
   },
-  "created_at": "2026-12-19T07:04:19.121624+00:00"
+  "created_at": "2026-12-19T08:22:43.041490+00:00"
 }

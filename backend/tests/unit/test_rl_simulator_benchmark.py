@@ -38,10 +38,18 @@ def test_trained_linucb_outperforms_random_baseline():
         eval_episodes=150,
         seed=42,
         alpha=4.0,
+        eval_alpha=0.0,
+        serving_alpha=0.35,
         lambda_reg=1.0,
         policy_version="linucb-bench-test",
     )
     assert policy.total_updates > 0
+    assert policy.alpha == 0.35
+    assert policy.train_alpha == 4.0
+    assert policy.eval_alpha == 0.0
+    assert report["train_alpha"] == 4.0
+    assert report["eval_alpha"] == 0.0
+    assert report["serving_alpha"] == 0.35
     b = report["benchmarks"]
     assert {"random", "rule_baseline", "linucb"}.issubset(b.keys())
     assert b["linucb"]["mean_episode_reward"] > b["random"]["mean_episode_reward"]

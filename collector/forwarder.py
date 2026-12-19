@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from collector.retry_queue import RetryQueue
+from collector.rl_client import RLShadowClient, derive_backend_base_url
 from shared.config import settings
 from shared.event_schema import SecurityEvent
 from shared.logger import get_logger
@@ -37,6 +38,7 @@ class EventForwarder:
         retry_limit: Optional[int] = None,
         timeout: float = 5.0,
         retry_queue: Optional[RetryQueue] = None,
+        rl_client: Optional[RLShadowClient] = None,
     ):
         self.ingest_token = ingest_token if ingest_token is not None else settings.DRISHTI_INGEST_TOKEN
         self.backend_base_url = (
@@ -58,6 +60,11 @@ class EventForwarder:
         self.retry_limit = retry_limit or settings.RETRY_LIMIT
         self.timeout = timeout
         self.retry_queue = retry_queue or RetryQueue()
+        self.rl_client = rl_client or RLShadowClient(
+            backend_base_url=derive_backend_base_url(self.backend_base_url, self.api_url),
+            ingest_token=self.ingest_token,
+            api_key=self.api_key,
+        )
 
     def _get_headers(self) -> Dict[str, str]:
         headers = {
@@ -134,6 +141,7 @@ class EventForwarder:
                 resp = client.post(self.api_url, json=payload, headers=self._get_headers())
                 if resp.status_code in (200, 201, 202):
                     logger.info("Successfully forwarded event %s to backend", event.event_id[:8])
+                    self.rl_client.on_events_delivered([event])
                     return True
                 else:
                     logger.warning(
@@ -160,6 +168,7 @@ class EventForwarder:
                 resp = client.post(self.api_url, json=payload, headers=self._get_headers())
                 if resp.status_code in (200, 201, 202):
                     logger.info("Successfully forwarded batch of %d events to backend", len(events))
+                    self.rl_client.on_events_delivered(events)
                     return True
                 else:
                     logger.warning(
@@ -194,6 +203,7 @@ class EventForwarder:
                 if resp.status_code in (200, 201, 202):
                     self.retry_queue.mark_success(row_ids)
                     logger.info("Successfully flushed %d queued events to backend", len(events))
+                    self.rl_client.on_events_delivered(events)
                     return len(events)
                 else:
                     logger.warning("Flush attempt rejected (HTTP %d)", resp.status_code)

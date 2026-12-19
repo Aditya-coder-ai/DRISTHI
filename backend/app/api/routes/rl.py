@@ -3,13 +3,15 @@
 from math import ceil
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from backend.app.api.deps import get_rl_service
 from backend.app.core.exceptions import (
     CrossTenantAccessDeniedException,
     ResourceNotFoundException,
 )
+from backend.app.core.ingest_auth import verify_ingest_or_service_api_key
+from backend.app.core.security import verify_service_api_key
 from backend.app.schemas.rl import (
     PaginatedRLDecisionsResponse,
     RLDecideRequest,
@@ -30,9 +32,25 @@ router = APIRouter()
     summary="Select an adaptive deception action for an active session under tenant guardrails",
 )
 def rl_decide(
+    request: Request,
     payload: RLDecideRequest,
     rl_service: RLService = Depends(get_rl_service),
+    _authorized: bool = Depends(verify_ingest_or_service_api_key),
 ):
+    ingest_ctx = getattr(request.state, "ingest_token", None)
+    if ingest_ctx:
+        # Enforce strict single-asset binding when token is not a multi-asset persona token
+        bound_asset_id = ingest_ctx.get("asset_id")
+        if bound_asset_id and not ingest_ctx.get("persona"):
+            if payload.asset_id and payload.asset_id.strip() != bound_asset_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        f"Ingest token is bound to asset '{bound_asset_id}' "
+                        f"and cannot request RL decisions for '{payload.asset_id}'"
+                    ),
+                )
+            payload = payload.model_copy(update={"asset_id": bound_asset_id})
     try:
         log_entry = rl_service.decide(payload)
         return RLDecideResponse(
@@ -70,11 +88,23 @@ def rl_decide(
     summary="Ingest step outcome or session termination feedback and log ExperienceLog transition",
 )
 def rl_feedback(
+    request: Request,
+    response: Response,
     payload: RLFeedbackRequest,
     rl_service: RLService = Depends(get_rl_service),
+    _authorized: bool = Depends(verify_ingest_or_service_api_key),
 ):
+    ingest_ctx = getattr(request.state, "ingest_token", None)
+    bound_asset_id = None
+    if ingest_ctx and ingest_ctx.get("asset_id") and not ingest_ctx.get("persona"):
+        bound_asset_id = ingest_ctx["asset_id"]
     try:
-        exp_entry, model_updated = rl_service.record_feedback(payload)
+        exp_entry, model_updated, created = rl_service.record_feedback(
+            payload,
+            bound_asset_id=bound_asset_id,
+        )
+        if not created:
+            response.status_code = status.HTTP_200_OK
         return RLFeedbackResponse(
             experience_id=exp_entry.experience_id,
             tenant_id=exp_entry.tenant_id,
@@ -104,6 +134,7 @@ def rl_feedback(
 )
 def get_rl_policy(
     rl_service: RLService = Depends(get_rl_service),
+    _authorized: bool = Depends(verify_service_api_key),
 ):
     return rl_service.get_policy_config()
 
@@ -116,6 +147,7 @@ def get_rl_policy(
 def update_rl_policy(
     payload: RLPolicyConfigUpdate,
     rl_service: RLService = Depends(get_rl_service),
+    _authorized: bool = Depends(verify_service_api_key),
 ):
     try:
         return rl_service.update_policy_config(payload)
@@ -130,6 +162,7 @@ def update_rl_policy(
 )
 def list_rl_decisions(
     rl_service: RLService = Depends(get_rl_service),
+    _authorized: bool = Depends(verify_service_api_key),
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(20, ge=1, le=100, description="Items per page"),
     limit: Optional[int] = Query(None, ge=1, le=100, description="Alias for page_size"),

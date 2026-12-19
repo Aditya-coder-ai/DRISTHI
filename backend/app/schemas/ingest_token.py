@@ -3,7 +3,7 @@
 from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class IngestTokenStatus(str, Enum):
@@ -12,11 +12,18 @@ class IngestTokenStatus(str, Enum):
     EXPIRED = "expired"
 
 
-ALLOWED_INGEST_SCOPES = (
+DEFAULT_INGEST_SCOPES = (
     "events:write",
     "heartbeat:write",
     "deploy:register",
 )
+
+OPTIONAL_RL_SCOPES = (
+    "rl:decide",
+    "rl:feedback",
+)
+
+ALLOWED_INGEST_SCOPES = DEFAULT_INGEST_SCOPES + OPTIONAL_RL_SCOPES
 
 
 class DecoyPersona(str, Enum):
@@ -30,8 +37,12 @@ class IngestTokenCreateRequest(BaseModel):
     asset_id: Optional[str] = Field(None, min_length=2, max_length=64, description="Optional pre-bound asset ID")
     tenant_id: Optional[str] = Field(None, max_length=64, description="Optional tenant check (must match auth context)")
     scopes: List[str] = Field(
-        default_factory=lambda: list(ALLOWED_INGEST_SCOPES),
-        description="Strictly write-only scopes: events:write, heartbeat:write, deploy:register",
+        default_factory=lambda: list(DEFAULT_INGEST_SCOPES),
+        description="Write-only scopes (default: events:write, heartbeat:write, deploy:register; opt-in: rl:decide, rl:feedback)",
+    )
+    include_rl_scopes: bool = Field(
+        default=False,
+        description="Opt-in helper to append rl:decide and rl:feedback without changing default least-privilege scopes",
     )
     persona: Optional[str] = Field(None, max_length=64)
     expires_in_days: int = Field(default=90, ge=1, le=365, description="Token lifetime in days")
@@ -52,6 +63,14 @@ class IngestTokenCreateRequest(BaseModel):
             if s not in cleaned:
                 cleaned.append(s)
         return cleaned
+
+    @model_validator(mode="after")
+    def append_opt_in_rl_scopes(self) -> "IngestTokenCreateRequest":
+        if self.include_rl_scopes:
+            for scope in OPTIONAL_RL_SCOPES:
+                if scope not in self.scopes:
+                    self.scopes.append(scope)
+        return self
 
 
 class IngestTokenResponse(BaseModel):
@@ -96,6 +115,10 @@ class GenerateBundleRequest(BaseModel):
     )
     version: str = Field(default="1.0.0", max_length=64)
     expires_in_days: int = Field(default=90, ge=1, le=365)
+    include_rl_scopes: bool = Field(
+        default=False,
+        description="Opt-in to grant rl:decide and rl:feedback scopes to the generated bundle ingest token",
+    )
 
     @field_validator("environment", "version", mode="before")
     @classmethod

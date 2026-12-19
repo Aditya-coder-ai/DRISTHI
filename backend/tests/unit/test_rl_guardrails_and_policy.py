@@ -164,3 +164,33 @@ def test_linucb_learning_clone_isolation_and_artifact_roundtrip(tmp_path):
 
     with pytest.raises(ValueError, match="Incompatible artifact dimensions"):
         AdaptiveRLPolicy.from_state_dict({"state_dim": 99, "action_dim": 6, "A": [], "b": []})
+
+
+def test_linucb_train_eval_serving_alpha_separation(tmp_path):
+    policy = AdaptiveRLPolicy(
+        alpha=0.35,
+        train_alpha=4.0,
+        eval_alpha=0.0,
+        lambda_reg=1.0,
+        policy_version="linucb-alpha-test",
+    )
+    state = SessionState(asset_type="ssh", session_duration_sec=30.0, event_count=3, command_rate=3.0)
+
+    # Pure exploitation when explore=False or alpha_override=0.0
+    exploit_dec = policy.select_action(state, explore=True, alpha_override=0.0)
+    assert "effective_alpha=0.00" in exploit_dec.reasoning
+    assert "greedy exploitation" in exploit_dec.reasoning
+
+    # Exploration uses serving alpha=0.35 (never train_alpha=4.0)
+    explore_dec = policy.select_action(state, explore=True)
+    assert "effective_alpha=0.35" in explore_dec.reasoning
+
+    # Metadata survives clone, JSON, and pickle-free NPZ roundtrips
+    cloned = policy.clone()
+    assert cloned.alpha == 0.35 and cloned.train_alpha == 4.0 and cloned.eval_alpha == 0.0
+    loaded_json = load_policy_artifact(policy.save_json(tmp_path / "sep.json"))
+    loaded_npz = load_policy_artifact(policy.save_npz(tmp_path / "sep.npz"))
+    for loaded in (loaded_json, loaded_npz):
+        assert loaded.alpha == 0.35
+        assert loaded.train_alpha == 4.0
+        assert loaded.eval_alpha == 0.0

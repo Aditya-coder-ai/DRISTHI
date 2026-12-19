@@ -328,6 +328,7 @@ class DeploymentBundleService:
                 name=f"{persona_key} ({request.environment})",
                 persona=persona_key,
                 expires_in_days=request.expires_in_days,
+                include_rl_scopes=request.include_rl_scopes,
             )
         )
 

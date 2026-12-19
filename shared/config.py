@@ -103,6 +103,12 @@ class Settings:
     EVENT_BATCH_SIZE: int = get_env_int("EVENT_BATCH_SIZE", 50)
     RETRY_LIMIT: int = get_env_int("RETRY_LIMIT", 5)
 
+    # Phase 3 RL Shadow Loop (Opt-In, Fail-Open)
+    DRISHTI_RL_ENABLED: bool = get_env_bool("DRISHTI_RL_ENABLED", False)
+    DRISHTI_RL_MODE: str = get_env_str("DRISHTI_RL_MODE", "shadow").strip().lower()
+    DRISHTI_RL_TIMEOUT_SECONDS: float = float(get_env_str("DRISHTI_RL_TIMEOUT_SECONDS", "1.5"))
+    DRISHTI_RL_SESSION_TTL_SECONDS: int = get_env_int("DRISHTI_RL_SESSION_TTL_SECONDS", 1800)
+
 
 settings = Settings()
 

@@ -361,3 +361,219 @@ def test_websocket_manager_tenant_scoping():
         assert len(ws_global.messages) == 1
 
     asyncio.run(_run())
+
+
+def test_serving_alpha_enforced_and_exploitation_when_online_learning_off(client: TestClient):
+    _seed_two_tenants(client)
+    headers = {"X-Tenant-ID": "tenant-alpha"}
+
+    # Even though linucb_v1.json was trained with train_alpha=4.0, default tenant config uses 0.35
+    cfg = client.get("/api/v1/rl/policy", headers=headers).json()
+    assert cfg["exploration_alpha"] == 0.35
+    assert cfg["online_learning_enabled"] is False
+    if cfg.get("evaluation_metrics"):
+        assert cfg["evaluation_metrics"].get("train_alpha") == 4.0
+        assert cfg["evaluation_metrics"].get("eval_alpha") == 0.0
+
+    # Active mode with online_learning_enabled=False forces pure exploitation (effective_alpha=0.00)
+    client.patch(
+        "/api/v1/rl/policy",
+        json={"policy_type": "linucb", "execution_mode": "active", "online_learning_enabled": False},
+        headers=headers,
+    )
+    dec_exploit = client.post(
+        "/api/v1/rl/decide",
+        json={"session_id": "sess-alpha-rl-01", "explore": True},
+        headers=headers,
+    )
+    assert dec_exploit.status_code == 200
+    assert "effective_alpha=0.00" in dec_exploit.json()["reasoning"]
+
+    # Enabling online learning allows exploration bounded to tenant exploration_alpha=0.35 (never 4.0)
+    client.patch(
+        "/api/v1/rl/policy",
+        json={"online_learning_enabled": True, "exploration_alpha": 0.35},
+        headers=headers,
+    )
+    dec_explore = client.post(
+        "/api/v1/rl/decide",
+        json={"session_id": "sess-alpha-rl-01", "explore": True},
+        headers=headers,
+    )
+    assert dec_explore.status_code == 200
+    assert "effective_alpha=0.35" in dec_explore.json()["reasoning"]
+
+
+def test_ingest_token_rl_scopes_lockout_isolation_and_idempotency(client: TestClient, test_db):
+    from datetime import datetime, timedelta, timezone
+    from backend.app.models.ingest_token import IngestToken
+
+    _seed_two_tenants(client)
+    alpha = {"X-Tenant-ID": "tenant-alpha"}
+
+    # 1. Default ingest token (no RL scopes) -> 403 on /rl/decide and /rl/feedback
+    default_tok_resp = client.post(
+        "/api/v1/tokens/ingest",
+        json={"name": "default-fwd", "asset_id": "alpha-ssh-01"},
+        headers=alpha,
+    )
+    assert default_tok_resp.status_code == 201
+    default_scopes = default_tok_resp.json()["scopes"]
+    assert "rl:decide" not in default_scopes and "rl:feedback" not in default_scopes
+    default_tok = default_tok_resp.json()["token"]
+
+    assert (
+        client.post(
+            "/api/v1/rl/decide",
+            json={"session_id": "sess-alpha-rl-01"},
+            headers={"X-Drishti-Ingest-Token": default_tok},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/rl/feedback",
+            json={"session_id": "sess-alpha-rl-01", "done": False},
+            headers={"X-Drishti-Ingest-Token": default_tok},
+        ).status_code
+        == 403
+    )
+
+    # 2. Opt-in ingest token with include_rl_scopes=True succeeds on /decide & /feedback (+ idempotency)
+    rl_tok_resp = client.post(
+        "/api/v1/tokens/ingest",
+        json={"name": "rl-fwd", "asset_id": "alpha-ssh-01", "include_rl_scopes": True},
+        headers=alpha,
+    )
+    assert rl_tok_resp.status_code == 201
+    rl_tok_id = rl_tok_resp.json()["id"]
+    rl_tok = rl_tok_resp.json()["token"]
+    assert "rl:decide" in rl_tok_resp.json()["scopes"]
+    assert "rl:feedback" in rl_tok_resp.json()["scopes"]
+    rl_headers = {"X-Drishti-Ingest-Token": rl_tok}
+
+    dec = client.post(
+        "/api/v1/rl/decide",
+        json={"session_id": "sess-alpha-rl-01"},
+        headers=rl_headers,
+    )
+    assert dec.status_code == 200
+    decision_id = dec.json()["decision_id"]
+
+    # First feedback creates ExperienceLog (201); replay with same decision_id is idempotent (200)
+    fb1 = client.post(
+        "/api/v1/rl/feedback",
+        json={"session_id": "sess-alpha-rl-01", "decision_id": decision_id, "done": False},
+        headers=rl_headers,
+    )
+    fb2 = client.post(
+        "/api/v1/rl/feedback",
+        json={"session_id": "sess-alpha-rl-01", "decision_id": decision_id, "done": False},
+        headers=rl_headers,
+    )
+    assert fb1.status_code == 201
+    assert fb2.status_code == 200
+    assert fb1.json()["experience_id"] == fb2.json()["experience_id"]
+    assert fb2.json()["model_updated"] is False
+    assert test_db.query(RLExperienceLog).filter_by(decision_id=decision_id).count() == 1
+
+    # 3. Admin-only lockout: opt-in RL token MUST get 403 on policy GET/PATCH and decisions GET
+    assert client.get("/api/v1/rl/policy", headers=rl_headers).status_code == 403
+    assert client.patch("/api/v1/rl/policy", json={"execution_mode": "active"}, headers=rl_headers).status_code == 403
+    assert client.get("/api/v1/rl/decisions", headers=rl_headers).status_code == 403
+
+    # 4. Cross-tenant & cross-asset enforcement
+    assert (
+        client.post(
+            "/api/v1/rl/decide",
+            json={"session_id": "sess-alpha-rl-01"},
+            headers={**rl_headers, "X-Tenant-ID": "tenant-beta"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/rl/decide",
+            json={"session_id": "sess-alpha-rl-01", "asset_id": "alpha-db-01"},
+            headers=rl_headers,
+        ).status_code
+        == 403
+    )
+
+    # Seed a Beta session and verify Alpha's RL token cannot query it
+    client.post(
+        "/api/events",
+        json={
+            "event_id": "evt-beta-rl-1",
+            "tenant_id": "tenant-beta",
+            "asset_id": "beta-ssh-01",
+            "session_id": "sess-beta-rl-01",
+            "event_type": "login_success",
+            "source_ip": "203.0.113.99",
+            "protocol": "SSH",
+            "status": "success",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "metadata": {"session_id": "sess-beta-rl-01"},
+        },
+    )
+    assert (
+        client.post(
+            "/api/v1/rl/decide",
+            json={"session_id": "sess-beta-rl-01"},
+            headers=rl_headers,
+        ).status_code
+        == 403
+    )
+
+    # 5. Revoked token -> 401
+    assert client.post(f"/api/v1/tokens/ingest/{rl_tok_id}/revoke", headers=alpha).status_code == 200
+    assert (
+        client.post(
+            "/api/v1/rl/decide",
+            json={"session_id": "sess-alpha-rl-01"},
+            headers=rl_headers,
+        ).status_code
+        == 401
+    )
+
+    # 6. Expired token -> 401
+    exp_tok_resp = client.post(
+        "/api/v1/tokens/ingest",
+        json={"name": "exp-rl-fwd", "asset_id": "alpha-ssh-01", "include_rl_scopes": True},
+        headers=alpha,
+    )
+    exp_tok_id = exp_tok_resp.json()["id"]
+    exp_tok = exp_tok_resp.json()["token"]
+    tok_row = test_db.query(IngestToken).filter_by(id=exp_tok_id).first()
+    tok_row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    test_db.commit()
+    assert (
+        client.post(
+            "/api/v1/rl/decide",
+            json={"session_id": "sess-alpha-rl-01"},
+            headers={"X-Drishti-Ingest-Token": exp_tok},
+        ).status_code
+        == 401
+    )
+
+
+def test_bundle_generation_rl_scopes_opt_in(client: TestClient):
+    _seed_two_tenants(client)
+    alpha = {"X-Tenant-ID": "tenant-alpha"}
+
+    b_default = client.post(
+        "/api/v1/deployments/generate-bundle",
+        json={"persona": "legacy-staging-server", "environment": "staging"},
+        headers=alpha,
+    )
+    assert b_default.status_code == 201
+    assert "rl:decide" not in b_default.json()["ingest_token"]["scopes"]
+
+    b_opt_in = client.post(
+        "/api/v1/deployments/generate-bundle",
+        json={"persona": "legacy-staging-server", "environment": "staging", "include_rl_scopes": True},
+        headers=alpha,
+    )
+    assert b_opt_in.status_code == 201
+    scopes = b_opt_in.json()["ingest_token"]["scopes"]
+    assert "rl:decide" in scopes and "rl:feedback" in scopes

@@ -127,6 +127,9 @@ class RuleBaselinePolicy(DeceptionPolicy):
         )
 
 
+DEFAULT_SERVING_ALPHA = 0.35
+
+
 class AdaptiveRLPolicy(DeceptionPolicy):
     """Disjoint LinUCB Contextual Bandit using NumPy only.
 
@@ -139,13 +142,21 @@ class AdaptiveRLPolicy(DeceptionPolicy):
     def __init__(
         self,
         *,
-        alpha: float = 0.35,
+        alpha: float = DEFAULT_SERVING_ALPHA,
+        train_alpha: Optional[float] = None,
+        eval_alpha: Optional[float] = None,
         lambda_reg: float = 1.0,
         policy_version: str = "linucb-v1",
         eval_metrics: Optional[Dict[str, Any]] = None,
     ):
         super().__init__(policy_version=policy_version)
         self.alpha = float(max(0.0, alpha))
+        self.train_alpha: Optional[float] = (
+            float(max(0.0, train_alpha)) if train_alpha is not None else None
+        )
+        self.eval_alpha: Optional[float] = (
+            float(max(0.0, eval_alpha)) if eval_alpha is not None else None
+        )
         self.lambda_reg = float(max(1e-6, lambda_reg))
         self.context_dim = STATE_DIM + 1
         self.action_dim = ACTION_DIM
@@ -164,6 +175,8 @@ class AdaptiveRLPolicy(DeceptionPolicy):
         """Returns an isolated deep copy so tenant updates never mutate a shared base artifact."""
         copied = AdaptiveRLPolicy(
             alpha=self.alpha,
+            train_alpha=self.train_alpha,
+            eval_alpha=self.eval_alpha,
             lambda_reg=self.lambda_reg,
             policy_version=self.policy_version,
             eval_metrics=dict(self.eval_metrics),
@@ -193,9 +206,18 @@ class AdaptiveRLPolicy(DeceptionPolicy):
 
         return means, uncertainties, ucb_scores
 
-    def select_action(self, state: SessionState, *, explore: bool = False) -> PolicyDecision:
+    def select_action(
+        self,
+        state: SessionState,
+        *,
+        explore: bool = False,
+        alpha_override: Optional[float] = None,
+    ) -> PolicyDecision:
         x = _augment_context(state.to_vector())
-        effective_alpha = self.alpha if explore else 0.0
+        if alpha_override is not None:
+            effective_alpha = float(max(0.0, alpha_override))
+        else:
+            effective_alpha = self.alpha if explore else 0.0
         means, uncertainties, ucb_scores = self._score_all(x, effective_alpha)
 
         # Deterministic tie-breaking favoring lowest action id (OBSERVE_PASSIVE is 0)
@@ -216,9 +238,13 @@ class AdaptiveRLPolicy(DeceptionPolicy):
         chosen_unc = float(uncertainties[best_idx])
         confidence = float(np.clip(1.0 / (1.0 + chosen_unc), 0.0, 1.0))
 
-        mode_label = "UCB exploration" if explore and effective_alpha > 0 else "greedy exploitation"
+        mode_label = (
+            f"UCB exploration"
+            if effective_alpha > 0.0
+            else "greedy exploitation"
+        )
         reasoning = (
-            f"LinUCB ({mode_label}, alpha={effective_alpha:.2f}) selected {chosen.name} "
+            f"LinUCB ({mode_label}, effective_alpha={effective_alpha:.2f}) selected {chosen.name} "
             f"(pred={means[best_idx]:.3f}, unc={chosen_unc:.3f}, score={ucb_scores[best_idx]:.3f}, "
             f"arm_updates={int(self.action_counts[best_idx])})."
         )
@@ -260,6 +286,8 @@ class AdaptiveRLPolicy(DeceptionPolicy):
             "context_dim": self.context_dim,
             "action_dim": self.action_dim,
             "alpha": self.alpha,
+            "train_alpha": self.train_alpha,
+            "eval_alpha": self.eval_alpha,
             "lambda_reg": self.lambda_reg,
             "total_updates": int(self.total_updates),
             "action_counts": [int(c) for c in self.action_counts.tolist()],
@@ -278,7 +306,9 @@ class AdaptiveRLPolicy(DeceptionPolicy):
                 f"got state_dim={data.get('state_dim')}, action_dim={data.get('action_dim')}"
             )
         policy = cls(
-            alpha=float(data.get("alpha", 0.35)),
+            alpha=float(data.get("alpha", DEFAULT_SERVING_ALPHA)),
+            train_alpha=(float(data["train_alpha"]) if data.get("train_alpha") is not None else None),
+            eval_alpha=(float(data["eval_alpha"]) if data.get("eval_alpha") is not None else None),
             lambda_reg=float(data.get("lambda_reg", 1.0)),
             policy_version=str(data.get("policy_version", "linucb-v1")),
             eval_metrics=dict(data.get("eval_metrics") or {}),
@@ -317,6 +347,8 @@ class AdaptiveRLPolicy(DeceptionPolicy):
             "context_dim": self.context_dim,
             "action_dim": self.action_dim,
             "alpha": self.alpha,
+            "train_alpha": self.train_alpha,
+            "eval_alpha": self.eval_alpha,
             "lambda_reg": self.lambda_reg,
             "total_updates": int(self.total_updates),
             "eval_metrics": self.eval_metrics,

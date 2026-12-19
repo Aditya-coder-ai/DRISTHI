@@ -103,6 +103,14 @@ class CollectorDaemon:
         elif self.retry_queue.count() > 0:
             self.failed_deliveries += 1
 
+        # Best-effort fail-open sweep of idle RL shadow sessions
+        rl_client = getattr(self.forwarder, "rl_client", None)
+        if rl_client is not None:
+            try:
+                rl_client.sweep_expired_sessions()
+            except Exception as exc:
+                logger.warning("RL shadow TTL sweep failed safely (fail-open): %s", exc)
+
         self.update_health_file()
         return flushed
 

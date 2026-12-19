@@ -18,6 +18,8 @@ INGEST_ALLOWLIST: Dict[Tuple[str, str], str] = {
     ("POST", "/api/v1/events/ingest"): "events:write",
     ("POST", "/api/v1/deployments/register"): "deploy:register",
     ("POST", "/api/v1/deployments/heartbeat"): "heartbeat:write",
+    ("POST", "/api/v1/rl/decide"): "rl:decide",
+    ("POST", "/api/v1/rl/feedback"): "rl:feedback",
 }
 
 

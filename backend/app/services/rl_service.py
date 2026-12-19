@@ -41,6 +41,7 @@ from backend.app.websocket.manager import ws_manager
 from rl_engine.features import build_session_state, normalize_asset_type
 from rl_engine.guardrails import CONTEXTUAL_LURES, apply_guardrails
 from rl_engine.policies import (
+    DEFAULT_SERVING_ALPHA,
     AdaptiveRLPolicy,
     DeceptionPolicy,
     RuleBaselinePolicy,
@@ -164,7 +165,7 @@ class RLService:
             "max_cross_service_baits_per_session": 1,
             "tarpit_min_ms": 300,
             "tarpit_max_ms": 800,
-            "exploration_alpha": base_artifact.alpha if base_artifact is not None else 0.35,
+            "exploration_alpha": DEFAULT_SERVING_ALPHA,
             "online_learning_enabled": False,
             "has_custom_model_state": False,
             "artifact_loaded": base_artifact is not None,
@@ -189,7 +190,7 @@ class RLService:
                 max_cross_service_baits_per_session=1,
                 tarpit_min_ms=300,
                 tarpit_max_ms=800,
-                exploration_alpha=base_artifact.alpha if base_artifact is not None else 0.35,
+                exploration_alpha=DEFAULT_SERVING_ALPHA,
                 online_learning_enabled=False,
                 evaluation_metrics=(base_artifact.eval_metrics if base_artifact is not None else {}),
                 created_at=now,
@@ -650,8 +651,23 @@ class RLService:
         guardrail_cfg = self._build_guardrail_config(cfg)
         policy = self._load_active_policy(record, cfg)
 
-        # Compute policy recommendation
-        decision = policy.select_action(state, explore=(req.explore and mode == ExecutionMode.ACTIVE))
+        # Compute policy recommendation:
+        # Pure exploitation (effective_alpha=0.0) whenever online_learning_enabled=False or mode != ACTIVE.
+        # Only explore using the tenant's configured exploration_alpha (never inheriting training alpha=4.0).
+        allow_explore = bool(
+            req.explore
+            and mode == ExecutionMode.ACTIVE
+            and cfg.get("online_learning_enabled", False)
+        )
+        effective_alpha = float(cfg["exploration_alpha"]) if allow_explore else 0.0
+        if isinstance(policy, AdaptiveRLPolicy):
+            decision = policy.select_action(
+                state,
+                explore=allow_explore,
+                alpha_override=effective_alpha,
+            )
+        else:
+            decision = policy.select_action(state, explore=allow_explore)
 
         # Check distinct target asset availability strictly inside this tenant
         source_asset = self._find_source_asset(resolved_asset_id, state.asset_type)
@@ -747,8 +763,17 @@ class RLService:
 
         return log_entry
 
-    def record_feedback(self, req: RLFeedbackRequest) -> Tuple[RLExperienceLog, bool]:
-        """Computes reward from step/terminal outcome and persists tenant-scoped ExperienceLog."""
+    def record_feedback(
+        self,
+        req: RLFeedbackRequest,
+        *,
+        bound_asset_id: Optional[str] = None,
+    ) -> Tuple[RLExperienceLog, bool, bool]:
+        """Computes reward from step/terminal outcome and persists tenant-scoped ExperienceLog.
+
+        Idempotent on (tenant_id, decision_id) when decision_id is provided.
+        Returns: (experience_log, model_updated, created)
+        """
         session = self._require_tenant_session_if_exists(req.session_id)
 
         decision_log: Optional[RLDecisionLog] = None
@@ -764,6 +789,25 @@ class RLService:
                 raise CrossTenantAccessDeniedException(
                     f"Access denied: decision '{req.decision_id}' belongs to another tenant"
                 )
+            if decision_log.session_id != req.session_id:
+                raise CrossTenantAccessDeniedException(
+                    f"Access denied: decision '{req.decision_id}' does not belong to session '{req.session_id}'"
+                )
+            if bound_asset_id and decision_log.asset_id and decision_log.asset_id != bound_asset_id:
+                raise CrossTenantAccessDeniedException(
+                    f"Ingest token is bound to asset '{bound_asset_id}' and cannot submit feedback for '{decision_log.asset_id}'"
+                )
+
+            existing_exp = (
+                self.db.query(RLExperienceLog)
+                .filter(
+                    RLExperienceLog.tenant_id == self.tenant_id,
+                    RLExperienceLog.decision_id == req.decision_id,
+                )
+                .first()
+            )
+            if existing_exp is not None:
+                return existing_exp, False, False
         else:
             decision_log = (
                 self.db.query(RLDecisionLog)
@@ -874,7 +918,7 @@ class RLService:
 
         self.db.commit()
         self.db.refresh(exp_entry)
-        return exp_entry, model_updated
+        return exp_entry, model_updated, True
 
     def list_decisions(
         self,
