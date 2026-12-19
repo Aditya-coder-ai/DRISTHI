@@ -1,0 +1,121 @@
+/* DRISHTI — Locked Wingspan Visual System Tokens
+ * Exact 7 palette tokens + 4 font tokens.
+ * All derived surfaces, borders, text ramps, and syntax shades
+ * derive strictly from --sky, --cloud, --ink, --yellow, and alpha/white mixes.
+ * Zero new hues (no neon green, hacker red, or dark-mode overrides).
+ */
+:root {
+  /* Locked core palette */
+  --bg: #F5F9FF;
+  --fg: #0A1020;
+  --sky: #1E5FD6;
+  --cloud: #F5F9FF;
+  --ink: #0A1020;
+  --yellow: #FFD23F;
+  --accent: #FFD23F;
+
+  /* Locked typography stacks */
+  --font-display: 'Inter', system-ui, sans-serif;
+  --font-text: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  --font-serif: 'Instrument Serif', 'Times New Roman', serif;
+
+  /* Derived surface & ink mixes (strictly palette-native) */
+  --white: rgb(255 255 255);
+  --pill-bg: var(--yellow);
+  --pill-fg: var(--ink);
+  --muted: rgba(10, 16, 32, 0.66);
+  --muted-soft: rgba(10, 16, 32, 0.55);
+  --muted-faint: rgba(10, 16, 32, 0.45);
+  --line: rgba(10, 16, 32, 0.10);
+  --line-strong: rgba(10, 16, 32, 0.16);
+  --line-sky: rgba(30, 95, 214, 0.14);
+  --line-sky-hover: rgba(30, 95, 214, 0.30);
+
+  /* Light/cloud tints */
+  --cloud-soft: color-mix(in srgb, var(--sky) 10%, var(--cloud));
+  --cloud-dim: rgba(245, 249, 255, 0.86);
+  --cloud-mid: rgba(245, 249, 255, 0.74);
+  --cloud-muted: rgba(245, 249, 255, 0.62);
+  --cloud-faint: rgba(245, 249, 255, 0.50);
+  --cloud-line: rgba(245, 249, 255, 0.22);
+  --cloud-line-soft: rgba(245, 249, 255, 0.14);
+  --cloud-line-subtle: rgba(245, 249, 255, 0.09);
+
+  /* White glass / overlays (matching Wingspan hero & nav glass) */
+  --glass-bg: rgba(255, 255, 255, 0.14);
+  --glass-bg-hover: rgba(255, 255, 255, 0.20);
+  --glass-border: rgba(255, 255, 255, 0.26);
+  --glass-border-strong: rgba(255, 255, 255, 0.55);
+  --glass-border-soft: rgba(255, 255, 255, 0.16);
+  --glass-border-dim: rgba(255, 255, 255, 0.09);
+  --glass-ink: rgba(255, 255, 255, 0.93);
+  --glass-ink-soft: rgba(255, 255, 255, 0.85);
+  --glass-ink-mid: rgba(255, 255, 255, 0.75);
+  --glass-ink-dim: rgba(255, 255, 255, 0.40);
+  --glass-grid: rgba(255, 255, 255, 0.08);
+
+  /* Ink glass surfaces & shadows */
+  --ink-glass: rgba(10, 16, 32, 0.72);
+  --ink-code: rgba(10, 16, 32, 0.84);
+  --ink-code-strong: rgba(10, 16, 32, 0.92);
+  --ink-dot: rgba(10, 16, 32, 0.10);
+  --ink-bar-track: rgba(10, 16, 32, 0.07);
+  --ink-bar-fill: rgba(10, 16, 32, 0.38);
+  --ink-range-track: rgba(10, 16, 32, 0.13);
+  --ink-shadow: rgba(10, 16, 32, 0.50);
+  --ink-shadow-deep: rgba(10, 16, 32, 0.72);
+  --ink-shadow-soft: rgba(10, 16, 32, 0.03);
+  --ink-backdrop: rgba(10, 16, 32, 0.62);
+
+  /* Sky scrims & shadows (pure mixes of --sky and --ink) */
+  --sky-deep: color-mix(in srgb, var(--sky) 62%, var(--ink));
+  --sky-mid: color-mix(in srgb, var(--sky) 84%, var(--ink));
+  --sky-bright: color-mix(in srgb, var(--sky) 68%, var(--cloud));
+  --sky-soft: color-mix(in srgb, var(--sky) 46%, var(--cloud));
+  --sky-track: rgba(30, 95, 214, 0.16);
+  --sky-glow: rgba(30, 95, 214, 0.55);
+  --sky-shadow: rgba(30, 95, 214, 0.40);
+  --sky-scrim-top: color-mix(in srgb, var(--sky-bright) 32%, transparent);
+  --sky-scrim-top-sm: color-mix(in srgb, var(--sky-bright) 50%, transparent);
+  --sky-scrim-rad: color-mix(in srgb, var(--sky-deep) 58%, transparent);
+  --sky-scrim-side-a: color-mix(in srgb, var(--sky-deep) 56%, transparent);
+  --sky-scrim-side-b: color-mix(in srgb, var(--sky-deep) 24%, transparent);
+  --sky-scrim-bot: color-mix(in srgb, var(--sky-deep) 38%, transparent);
+  --sky-scrim-wash: color-mix(in srgb, var(--sky-deep) 14%, transparent);
+  --sky-text-shadow: color-mix(in srgb, var(--sky-deep) 45%, transparent);
+  --sky-text-shadow-strong: color-mix(in srgb, var(--sky-deep) 65%, transparent);
+  --sky-docs-a: color-mix(in srgb, var(--sky-deep) 88%, transparent);
+  --sky-docs-b: color-mix(in srgb, var(--sky-mid) 56%, transparent);
+  --sky-docs-mob-a: color-mix(in srgb, var(--sky-deep) 92%, transparent);
+  --sky-docs-mob-b: color-mix(in srgb, var(--sky-mid) 60%, transparent);
+  --sky-giant-a: rgba(60, 125, 245, 0.75);
+  --sky-giant-b: rgba(30, 95, 214, 0.12);
+  --sky-giant-stroke: rgba(95, 150, 255, 0.35);
+  --sky-card-shadow: color-mix(in srgb, var(--sky-deep) 68%, transparent);
+  --sky-card-shadow-strong: color-mix(in srgb, var(--sky-deep) 78%, transparent);
+
+  /* Yellow mixes */
+  --yellow-tint: rgba(255, 210, 63, 0.30);
+  --yellow-glow: rgba(255, 210, 63, 0.60);
+  --yellow-zero: rgba(255, 210, 63, 0);
+  --yellow-soft: color-mix(in srgb, var(--yellow) 16%, var(--cloud));
+
+  /* Code & log palette (strictly derived from --cloud, --sky, --yellow) */
+  --code-ink: color-mix(in srgb, var(--sky) 16%, var(--cloud));
+  --code-muted: color-mix(in srgb, var(--code-ink) 62%, transparent);
+  --code-comment: color-mix(in srgb, var(--code-ink) 45%, transparent);
+  --code-ln: color-mix(in srgb, var(--code-ink) 30%, transparent);
+  --code-key: color-mix(in srgb, var(--sky) 42%, var(--cloud));
+  --code-kw: color-mix(in srgb, var(--yellow) 52%, var(--cloud));
+  --code-flag: color-mix(in srgb, var(--sky) 30%, var(--cloud));
+  --code-ok: var(--yellow);
+
+  /* Radii & layout */
+  --radius-pill: 999px;
+  --radius-card: 26px;
+  --radius-panel: 30px;
+  --radius-viz: 18px;
+  --radius-code: 18px;
+  --radius-docs: clamp(24px, 3vw, 38px);
+}

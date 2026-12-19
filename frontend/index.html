@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>DRISHTI — Multi-Tenant Deception &amp; Adaptive Threat Intelligence</title>
+  <meta
+    name="description"
+    content="DRISHTI deploys lightweight multi-tenant decoy services (SSH, FTP, Web Admin, PostgreSQL/MySQL) linked by honeytokens into a Cross-Service Breadcrumb Graph, mapped to MITRE ATT&amp;CK and adapted with Disjoint LinUCB v2."
+  />
+  <meta name="theme-color" content="#1E5FD6" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="DRISHTI — Multi-Tenant Deception &amp; Adaptive Threat Intelligence" />
+  <meta
+    property="og:description"
+    content="Catch lateral movement before data leaves the network. One Docker command. Zero hardware appliances."
+  />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="DRISHTI — Multi-Tenant Deception &amp; Adaptive Threat Intelligence" />
+  <meta
+    name="twitter:description"
+    content="Catch lateral movement before data leaves the network. One Docker command. Zero hardware appliances."
+  />
+  <meta
+    property="og:image"
+    content="https://www.draftly.space/preset-sites/wingspan/media/pixel-bird.jpg"
+  />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 12'%3E%3Crect width='22' height='12' rx='3' fill='%231E5FD6'/%3E%3Crect x='6' y='1' width='10' height='1.6' rx='0.4' fill='%23FFD23F'/%3E%3Crect x='2' y='3' width='4' height='1.6' rx='0.4' fill='%23FFD23F'/%3E%3Crect x='16' y='3' width='4' height='1.6' rx='0.4' fill='%23FFD23F'/%3E%3Crect x='0' y='5' width='2' height='2' rx='0.4' fill='%23FFD23F'/%3E%3Crect x='8' y='4.2' width='6' height='3.6' rx='0.6' fill='%23FFD23F'/%3E%3Crect x='20' y='5' width='2' height='2' rx='0.4' fill='%23FFD23F'/%3E%3Crect x='2' y='7.4' width='4' height='1.6' rx='0.4' fill='%23FFD23F'/%3E%3Crect x='16' y='7.4' width='4' height='1.6' rx='0.4' fill='%23FFD23F'/%3E%3Crect x='6' y='9.4' width='10' height='1.6' rx='0.4' fill='%23FFD23F'/%3E%3C/svg%3E"
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="preload"
+    as="image"
+    href="https://www.draftly.space/preset-sites/wingspan/media/pixel-bird.jpg"
+  />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Instrument+Serif:ital@1&display=swap"
+    rel="stylesheet"
+  />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "DRISHTI",
+      "applicationCategory": "SecurityApplication",
+      "operatingSystem": "Linux, Docker",
+      "description": "Multi-tenant cyber deception and adaptive threat intelligence platform using Disjoint LinUCB v2 and MITRE ATT&CK mapping."
+    }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <main id="main">
+    <!-- HERO -->
+    <section class="hero" id="top" aria-label="DRISHTI overview">
+      <div class="stage-slot" data-slot="hero" aria-hidden="true"></div>
+      <div class="hero-scrim" aria-hidden="true"></div>
+      <div class="giant" aria-hidden="true">
+        <span class="outline">DRISHTI</span>
+        <span class="lit">DRISHTI</span>
+      </div>
+      <div class="frame" aria-hidden="true">
+        <i></i><i></i><i></i><i></i>
+        <b class="ruler"></b>
+      </div>
+      <div class="lens-ring" aria-hidden="true"><span>LENS / HALFTONE</span></div>
+
+      <header class="nav" data-intro="nav">
+        <a class="logo" href="#top" aria-label="DRISHTI home">
+          <span class="glyph" data-glyph="22"></span>
+          <span class="wordmark" data-brand-name>DRISHTI</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary" data-nav-links></nav>
+        <div class="nav-right">
+          <button class="nav-signin" type="button" data-open-modal="signin">Sign in</button>
+          <button class="pill solid small" type="button" data-open-modal="deploy">Deploy a decoy</button>
+          <button
+            class="nav-menu-btn"
+            type="button"
+            aria-label="Open menu"
+            aria-expanded="false"
+            aria-controls="mobile-nav"
+            data-mobile-menu-btn
+          >
+            <span></span><span></span>
+          </button>
+        </div>
+      </header>
+
+      <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile" hidden data-mobile-nav>
+        <div class="mobile-nav-links" data-mobile-nav-links></div>
+        <div class="mobile-nav-actions">
+          <button class="pill ghost small" type="button" data-open-modal="signin">Sign in</button>
+          <button class="pill solid small" type="button" data-open-modal="deploy">Deploy a decoy</button>
+        </div>
+      </nav>
+
+      <div class="container hero-body">
+        <div class="hero-copy">
+          <span class="chip" data-intro="eyebrow">
+            <i class="dot" aria-hidden="true"></i>
+            <span data-hero-eyebrow></span>
+          </span>
+          <h1 data-hero-headline></h1>
+          <p class="sub" data-intro="sub" data-hero-sub></p>
+          <div class="cta-row" data-intro="cta">
+            <a class="pill solid big" href="#quickstart">
+              <span data-hero-cta1></span>
+              <span class="arrow" aria-hidden="true">&rarr;</span>
+            </a>
+            <button class="pill ghost big" type="button" data-open-modal="docs" data-hero-cta2></button>
+          </div>
+          <p class="proof" data-intro="proof" data-hero-proof></p>
+        </div>
+
+        <aside class="hero-aside" data-intro="proof" aria-label="Live deployment telemetry and quickstart snippet">
+          <dl class="telemetry" aria-hidden="true" data-telemetry></dl>
+          <div class="live">
+            <i class="dot" aria-hidden="true"></i>
+            <b data-live>0</b>
+            <span data-hero-live></span>
+          </div>
+          <div class="code" data-code="hero"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- THREE PILLARS -->
+    <section class="section reasons" id="reasons" aria-labelledby="reasons-title">
+      <div class="container">
+        <div class="head">
+          <p class="kicker" data-reveal data-reasons-kicker></p>
+          <h2 id="reasons-title" data-reveal data-reveal-delay=".05" data-reasons-title></h2>
+        </div>
+        <ul class="cards" data-cards></ul>
+      </div>
+    </section>
+
+    <!-- ADAPTIVE RL & CONTAINMENT BAND -->
+    <section class="band" id="deception" aria-labelledby="deception-title">
+      <div class="container band-inner">
+        <div class="band-head">
+          <p class="kicker light" data-reveal data-band-kicker></p>
+          <h2 id="deception-title" data-reveal data-reveal-delay=".05" data-band-title></h2>
+          <p class="band-sub" data-reveal data-reveal-delay=".1" data-band-sub></p>
+        </div>
+        <div class="band-visual" aria-hidden="true">
+          <div class="band-giant" data-band-giant></div>
+          <div class="stage-slot band-slot" data-slot="band"></div>
+        </div>
+        <dl class="stats" data-stats></dl>
+      </div>
+    </section>
+
+    <!-- PLANS & FOOTPRINT SLIDER -->
+    <section class="section pricing" id="plans" aria-labelledby="plans-title">
+      <div class="container">
+        <div class="head">
+          <p class="kicker" data-reveal data-plans-kicker></p>
+          <h2 id="plans-title" data-reveal data-reveal-delay=".05" data-plans-title></h2>
+          <p class="lede" data-reveal data-reveal-delay=".1" data-plans-sub></p>
+        </div>
+        <div class="price-grid" data-reveal data-reveal-delay=".1">
+          <div class="price-controls">
+            <div class="vol-row">
+              <label for="vol" data-plans-vol-label></label>
+              <output class="vol-out" for="vol" data-vol-out>150</output>
+            </div>
+            <input
+              id="vol"
+              class="range"
+              type="range"
+              min="0"
+              max="100"
+              step="0.5"
+              value="40"
+              aria-describedby="vol-hint"
+            />
+            <div class="flock" aria-hidden="true" data-flock></div>
+            <div class="presets" role="group" aria-label="Decoy footprint presets" data-presets></div>
+            <ul class="plan-list" role="group" aria-label="Select deployment tier" data-plans></ul>
+          </div>
+          <div class="price-card" aria-live="polite">
+            <p class="plan-name" data-plan-name>Fabric</p>
+            <p class="price">
+              <span class="cur" data-price-cur>$</span>
+              <b data-price>199</b>
+              <span class="per" data-price-per>/ month</span>
+            </p>
+            <p class="eff" id="vol-hint" data-eff></p>
+            <ul class="feat" data-feat></ul>
+            <button class="pill solid big" type="button" data-open-modal="deploy" data-plan-cta-btn>
+              <span data-plans-cta></span>
+              <span class="arrow" aria-hidden="true">&rarr;</span>
+            </button>
+            <p class="foot" data-plans-foot></p>
+          </div>
+        </div>
+        <ul class="includes" data-includes></ul>
+      </div>
+    </section>
+
+    <!-- QUICKSTART / KILL-CHAIN DEMO -->
+    <section class="section send" id="quickstart" aria-labelledby="quickstart-title">
+      <div class="container send-grid">
+        <div class="send-copy">
+          <p class="kicker light" data-reveal data-send-kicker></p>
+          <h2 id="quickstart-title" data-reveal data-reveal-delay=".05" data-send-title></h2>
+          <p class="lede" data-reveal data-reveal-delay=".1" data-send-sub></p>
+          <ol class="steps" data-steps></ol>
+          <form class="send-form" data-reveal data-reveal-delay=".1" novalidate>
+            <label for="alert-email" data-send-label></label>
+            <div class="field">
+              <input
+                id="alert-email"
+                name="email"
+                type="email"
+                autocomplete="email"
+                inputmode="email"
+                aria-describedby="email-err"
+              />
+              <button class="pill solid" type="submit" data-send-submit>
+                <span data-send-button></span>
+                <span class="arrow" aria-hidden="true">&rarr;</span>
+              </button>
+            </div>
+            <p class="err" id="email-err" role="alert" data-err></p>
+          </form>
+        </div>
+        <div class="send-code" data-reveal data-reveal-delay=".12">
+          <div class="code big" data-code="send"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DOCS CTA -->
+    <section class="section docs" id="docs" aria-labelledby="docs-title">
+      <div class="container">
+        <div class="docs-card">
+          <div class="stage-slot docs-slot" data-slot="docs" aria-hidden="true"></div>
+          <div class="docs-scrim" aria-hidden="true"></div>
+          <div class="docs-inner">
+            <p class="kicker light" data-reveal data-docs-kicker></p>
+            <h2 id="docs-title" data-reveal data-reveal-delay=".05" data-docs-title></h2>
+            <p class="lede" data-reveal data-reveal-delay=".1" data-docs-sub></p>
+            <div class="cta-row" data-reveal data-reveal-delay=".15">
+              <button class="pill solid big" type="button" data-open-modal="docs">
+                <span data-docs-cta1></span>
+                <span class="arrow" aria-hidden="true">&rarr;</span>
+              </button>
+              <button class="pill ghost big" type="button" data-open-modal="deploy" data-docs-cta2></button>
+            </div>
+            <ul class="chips" data-chips></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container foot-grid">
+      <div class="foot-brand">
+        <a class="logo" href="#top" aria-label="DRISHTI home">
+          <span class="glyph" data-glyph="22"></span>
+          <span class="wordmark" data-brand-name>DRISHTI</span>
+        </a>
+        <p data-footer-blurb></p>
+      </div>
+      <div class="foot-cols" data-foot-cols></div>
+    </div>
+    <div class="container foot-legal">
+      <span data-footer-legal></span>
+      <span class="mono">STATUS: ALL DECOYS ARMED</span>
+    </div>
+  </footer>
+
+  <!-- Simulated kill-chain toast -->
+  <div class="toast" data-toast role="status" aria-live="polite" aria-hidden="true"></div>
+
+  <!-- Interactive modal dialog (Sign in / Deploy a decoy / Docs) -->
+  <div class="modal-backdrop" data-modal-backdrop hidden>
+    <div
+      class="modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+      tabindex="-1"
+      data-modal
+    >
+      <div class="modal-head">
+        <div>
+          <p class="modal-kicker" data-modal-kicker></p>
+          <h3 id="modal-title" data-modal-title></h3>
+        </div>
+        <button class="modal-x" type="button" aria-label="Close dialog" data-modal-close>&times;</button>
+      </div>
+      <div class="modal-body" data-modal-body></div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

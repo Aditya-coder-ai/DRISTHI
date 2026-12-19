@@ -1,0 +1,22 @@
+{
+  "name": "drishti-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "DRISHTI — Multi-Tenant Deception & Adaptive Threat Intelligence frontend",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173",
+    "typecheck": "tsc --noEmit",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "gsap": "^3.12.7",
+    "lenis": "^1.1.20"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}
