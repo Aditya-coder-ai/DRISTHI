@@ -1,0 +1,659 @@
+{
+  "policy_version": "linucb-v2",
+  "algorithm": "Disjoint LinUCB v2 (ATT&CK-aware)",
+  "feature_schema_version": "2.0",
+  "state_dim": 51,
+  "trained_at": "2026-12-19T09:00:18.180948+00:00",
+  "seed": 42,
+  "eval_seed": 100042,
+  "train_episodes": 1500,
+  "eval_episodes": 300,
+  "train_alpha": 4.0,
+  "eval_alpha": 0.0,
+  "serving_alpha": 0.35,
+  "lambda_reg": 1.0,
+  "total_updates": 9378,
+  "action_counts": [
+    3225,
+    1603,
+    262,
+    1885,
+    947,
+    1456
+  ],
+  "benchmarks": {
+    "random": {
+      "policy_type": "random",
+      "policy_version": "random-v1",
+      "feature_dim": 18,
+      "enforce_eligibility": false,
+      "episodes": 300,
+      "mean_episode_reward": 11.0836,
+      "std_episode_reward": 17.3595,
+      "avg_human_dwell_sec": 179.73,
+      "avg_unique_ttps": 3.527,
+      "premature_disconnect_rate": 0.4267,
+      "honeytoken_capture_rate": 0.39,
+      "pivot_capture_rate": 0.25,
+      "ineligible_actions_selected": 226,
+      "action_distribution_by_tactic": {
+        "(none)": {
+          "APPLY_LIGHT_TARPIT": 13,
+          "OBSERVE_PASSIVE": 25,
+          "ESCALATE_CONTAINMENT": 17,
+          "INCREASE_DECEPTION_DEPTH": 22,
+          "INJECT_LURE_FILE": 19,
+          "SURFACE_CROSS_SERVICE_BAIT": 13
+        },
+        "Credential Access": {
+          "INJECT_LURE_FILE": 111,
+          "OBSERVE_PASSIVE": 115,
+          "ESCALATE_CONTAINMENT": 110,
+          "APPLY_LIGHT_TARPIT": 130,
+          "INCREASE_DECEPTION_DEPTH": 113,
+          "SURFACE_CROSS_SERVICE_BAIT": 100
+        },
+        "Defense Evasion": {
+          "ESCALATE_CONTAINMENT": 179,
+          "APPLY_LIGHT_TARPIT": 202,
+          "OBSERVE_PASSIVE": 185,
+          "INJECT_LURE_FILE": 187,
+          "INCREASE_DECEPTION_DEPTH": 202,
+          "SURFACE_CROSS_SERVICE_BAIT": 169
+        },
+        "Discovery": {
+          "APPLY_LIGHT_TARPIT": 92,
+          "SURFACE_CROSS_SERVICE_BAIT": 92,
+          "ESCALATE_CONTAINMENT": 79,
+          "INJECT_LURE_FILE": 89,
+          "INCREASE_DECEPTION_DEPTH": 95,
+          "OBSERVE_PASSIVE": 68
+        },
+        "Execution": {
+          "ESCALATE_CONTAINMENT": 63,
+          "APPLY_LIGHT_TARPIT": 68,
+          "INCREASE_DECEPTION_DEPTH": 72,
+          "OBSERVE_PASSIVE": 60,
+          "SURFACE_CROSS_SERVICE_BAIT": 57,
+          "INJECT_LURE_FILE": 55
+        },
+        "Exfiltration": {
+          "OBSERVE_PASSIVE": 30,
+          "ESCALATE_CONTAINMENT": 33,
+          "APPLY_LIGHT_TARPIT": 33,
+          "INJECT_LURE_FILE": 33,
+          "INCREASE_DECEPTION_DEPTH": 35,
+          "SURFACE_CROSS_SERVICE_BAIT": 22
+        },
+        "Initial Access": {
+          "ESCALATE_CONTAINMENT": 163,
+          "APPLY_LIGHT_TARPIT": 187,
+          "OBSERVE_PASSIVE": 172,
+          "INJECT_LURE_FILE": 179,
+          "INCREASE_DECEPTION_DEPTH": 188,
+          "SURFACE_CROSS_SERVICE_BAIT": 163
+        },
+        "Lateral Movement": {
+          "ESCALATE_CONTAINMENT": 44,
+          "OBSERVE_PASSIVE": 51,
+          "SURFACE_CROSS_SERVICE_BAIT": 45,
+          "APPLY_LIGHT_TARPIT": 52,
+          "INCREASE_DECEPTION_DEPTH": 51,
+          "INJECT_LURE_FILE": 53
+        }
+      },
+      "per_persona": {
+        "AutomatedBot": {
+          "episodes": 103,
+          "mean_reward": -4.5049,
+          "mean_dwell_sec": 16.03,
+          "mean_unique_ttps": 0.612,
+          "premature_disconnect_rate": 0.2913
+        },
+        "OpportunisticHuman": {
+          "episodes": 125,
+          "mean_reward": 27.2937,
+          "mean_dwell_sec": 217.34,
+          "mean_unique_ttps": 6.36,
+          "premature_disconnect_rate": 0.256
+        },
+        "CautiousAPT": {
+          "episodes": 72,
+          "mean_reward": 5.2411,
+          "mean_dwell_sec": 114.42,
+          "mean_unique_ttps": 2.778,
+          "premature_disconnect_rate": 0.9167
+        }
+      }
+    },
+    "rule_baseline": {
+      "policy_type": "rule_baseline",
+      "policy_version": "rule-baseline-v1",
+      "feature_dim": 18,
+      "enforce_eligibility": false,
+      "episodes": 300,
+      "mean_episode_reward": 10.3814,
+      "std_episode_reward": 16.6841,
+      "avg_human_dwell_sec": 151.74,
+      "avg_unique_ttps": 3.023,
+      "premature_disconnect_rate": 0.4,
+      "honeytoken_capture_rate": 0.38,
+      "pivot_capture_rate": 0.2767,
+      "ineligible_actions_selected": 35,
+      "action_distribution_by_tactic": {
+        "(none)": {
+          "APPLY_LIGHT_TARPIT": 57,
+          "OBSERVE_PASSIVE": 36
+        },
+        "Credential Access": {
+          "SURFACE_CROSS_SERVICE_BAIT": 141,
+          "ESCALATE_CONTAINMENT": 602,
+          "APPLY_LIGHT_TARPIT": 68,
+          "OBSERVE_PASSIVE": 60
+        },
+        "Defense Evasion": {
+          "INJECT_LURE_FILE": 193,
+          "SURFACE_CROSS_SERVICE_BAIT": 141,
+          "ESCALATE_CONTAINMENT": 635,
+          "OBSERVE_PASSIVE": 33,
+          "INCREASE_DECEPTION_DEPTH": 18
+        },
+        "Discovery": {
+          "ESCALATE_CONTAINMENT": 26,
+          "APPLY_LIGHT_TARPIT": 16,
+          "OBSERVE_PASSIVE": 28,
+          "INCREASE_DECEPTION_DEPTH": 8
+        },
+        "Execution": {
+          "ESCALATE_CONTAINMENT": 421,
+          "SURFACE_CROSS_SERVICE_BAIT": 34,
+          "INJECT_LURE_FILE": 1,
+          "INCREASE_DECEPTION_DEPTH": 3,
+          "OBSERVE_PASSIVE": 1
+        },
+        "Exfiltration": {
+          "OBSERVE_PASSIVE": 26,
+          "INJECT_LURE_FILE": 14,
+          "SURFACE_CROSS_SERVICE_BAIT": 4,
+          "ESCALATE_CONTAINMENT": 74,
+          "INCREASE_DECEPTION_DEPTH": 18
+        },
+        "Initial Access": {
+          "INJECT_LURE_FILE": 193,
+          "SURFACE_CROSS_SERVICE_BAIT": 141,
+          "ESCALATE_CONTAINMENT": 635,
+          "OBSERVE_PASSIVE": 33,
+          "INCREASE_DECEPTION_DEPTH": 18
+        },
+        "Lateral Movement": {
+          "ESCALATE_CONTAINMENT": 505,
+          "INJECT_LURE_FILE": 18
+        }
+      },
+      "per_persona": {
+        "AutomatedBot": {
+          "episodes": 103,
+          "mean_reward": -1.5534,
+          "mean_dwell_sec": 17.18,
+          "mean_unique_ttps": 0.612,
+          "premature_disconnect_rate": 0.3301
+        },
+        "OpportunisticHuman": {
+          "episodes": 125,
+          "mean_reward": 29.0064,
+          "mean_dwell_sec": 211.28,
+          "mean_unique_ttps": 6.176,
+          "premature_disconnect_rate": 0.112
+        },
+        "CautiousAPT": {
+          "episodes": 72,
+          "mean_reward": -4.8804,
+          "mean_dwell_sec": 48.38,
+          "mean_unique_ttps": 1.0,
+          "premature_disconnect_rate": 1.0
+        }
+      }
+    },
+    "linucb_v1_unmasked": {
+      "policy_type": "linucb",
+      "policy_version": "linucb-v1-unmasked-ablation",
+      "feature_dim": 18,
+      "enforce_eligibility": false,
+      "episodes": 300,
+      "mean_episode_reward": 21.6916,
+      "std_episode_reward": 19.4615,
+      "avg_human_dwell_sec": 244.34,
+      "avg_unique_ttps": 5.213,
+      "premature_disconnect_rate": 0.1433,
+      "honeytoken_capture_rate": 0.5733,
+      "pivot_capture_rate": 0.4433,
+      "ineligible_actions_selected": 390,
+      "action_distribution_by_tactic": {
+        "(none)": {
+          "OBSERVE_PASSIVE": 31,
+          "ESCALATE_CONTAINMENT": 78,
+          "INCREASE_DECEPTION_DEPTH": 1,
+          "INJECT_LURE_FILE": 7,
+          "SURFACE_CROSS_SERVICE_BAIT": 3
+        },
+        "Credential Access": {
+          "SURFACE_CROSS_SERVICE_BAIT": 98,
+          "INCREASE_DECEPTION_DEPTH": 462,
+          "OBSERVE_PASSIVE": 353,
+          "INJECT_LURE_FILE": 90,
+          "ESCALATE_CONTAINMENT": 306
+        },
+        "Defense Evasion": {
+          "INJECT_LURE_FILE": 210,
+          "SURFACE_CROSS_SERVICE_BAIT": 181,
+          "INCREASE_DECEPTION_DEPTH": 514,
+          "OBSERVE_PASSIVE": 258,
+          "ESCALATE_CONTAINMENT": 215
+        },
+        "Discovery": {
+          "OBSERVE_PASSIVE": 289,
+          "INJECT_LURE_FILE": 63,
+          "INCREASE_DECEPTION_DEPTH": 353,
+          "SURFACE_CROSS_SERVICE_BAIT": 95,
+          "ESCALATE_CONTAINMENT": 260
+        },
+        "Execution": {
+          "INCREASE_DECEPTION_DEPTH": 93,
+          "OBSERVE_PASSIVE": 134,
+          "ESCALATE_CONTAINMENT": 132,
+          "SURFACE_CROSS_SERVICE_BAIT": 5,
+          "INJECT_LURE_FILE": 12
+        },
+        "Exfiltration": {
+          "INCREASE_DECEPTION_DEPTH": 118,
+          "OBSERVE_PASSIVE": 46,
+          "SURFACE_CROSS_SERVICE_BAIT": 21,
+          "INJECT_LURE_FILE": 20,
+          "ESCALATE_CONTAINMENT": 80
+        },
+        "Initial Access": {
+          "INJECT_LURE_FILE": 204,
+          "SURFACE_CROSS_SERVICE_BAIT": 181,
+          "INCREASE_DECEPTION_DEPTH": 438,
+          "OBSERVE_PASSIVE": 128,
+          "ESCALATE_CONTAINMENT": 109
+        },
+        "Lateral Movement": {
+          "INCREASE_DECEPTION_DEPTH": 378,
+          "OBSERVE_PASSIVE": 252,
+          "INJECT_LURE_FILE": 89,
+          "ESCALATE_CONTAINMENT": 167,
+          "SURFACE_CROSS_SERVICE_BAIT": 18
+        }
+      },
+      "per_persona": {
+        "AutomatedBot": {
+          "episodes": 103,
+          "mean_reward": -0.2524,
+          "mean_dwell_sec": 16.49,
+          "mean_unique_ttps": 0.612,
+          "premature_disconnect_rate": 0.0194
+        },
+        "OpportunisticHuman": {
+          "episodes": 125,
+          "mean_reward": 37.3388,
+          "mean_dwell_sec": 249.69,
+          "mean_unique_ttps": 8.288,
+          "premature_disconnect_rate": 0.048
+        },
+        "CautiousAPT": {
+          "episodes": 72,
+          "mean_reward": 25.9184,
+          "mean_dwell_sec": 235.05,
+          "mean_unique_ttps": 6.458,
+          "premature_disconnect_rate": 0.4861
+        }
+      }
+    },
+    "linucb_v1_masked": {
+      "policy_type": "linucb",
+      "policy_version": "linucb-v1-masked-ablation",
+      "feature_dim": 18,
+      "enforce_eligibility": true,
+      "episodes": 300,
+      "mean_episode_reward": 26.1642,
+      "std_episode_reward": 19.5863,
+      "avg_human_dwell_sec": 285.08,
+      "avg_unique_ttps": 6.28,
+      "premature_disconnect_rate": 0.08,
+      "honeytoken_capture_rate": 0.6167,
+      "pivot_capture_rate": 0.4767,
+      "ineligible_actions_selected": 0,
+      "action_distribution_by_tactic": {
+        "(none)": {
+          "OBSERVE_PASSIVE": 112
+        },
+        "Credential Access": {
+          "INCREASE_DECEPTION_DEPTH": 176,
+          "INJECT_LURE_FILE": 317,
+          "OBSERVE_PASSIVE": 668,
+          "ESCALATE_CONTAINMENT": 149,
+          "APPLY_LIGHT_TARPIT": 3
+        },
+        "Defense Evasion": {
+          "INCREASE_DECEPTION_DEPTH": 371,
+          "SURFACE_CROSS_SERVICE_BAIT": 179,
+          "INJECT_LURE_FILE": 337,
+          "OBSERVE_PASSIVE": 391,
+          "ESCALATE_CONTAINMENT": 89,
+          "APPLY_LIGHT_TARPIT": 2
+        },
+        "Discovery": {
+          "SURFACE_CROSS_SERVICE_BAIT": 197,
+          "INCREASE_DECEPTION_DEPTH": 197,
+          "INJECT_LURE_FILE": 342,
+          "OBSERVE_PASSIVE": 550,
+          "ESCALATE_CONTAINMENT": 149,
+          "APPLY_LIGHT_TARPIT": 3
+        },
+        "Execution": {
+          "OBSERVE_PASSIVE": 290,
+          "ESCALATE_CONTAINMENT": 64,
+          "INCREASE_DECEPTION_DEPTH": 21,
+          "INJECT_LURE_FILE": 39,
+          "APPLY_LIGHT_TARPIT": 2
+        },
+        "Exfiltration": {
+          "OBSERVE_PASSIVE": 437,
+          "ESCALATE_CONTAINMENT": 149,
+          "INJECT_LURE_FILE": 90,
+          "APPLY_LIGHT_TARPIT": 3
+        },
+        "Initial Access": {
+          "INCREASE_DECEPTION_DEPTH": 371,
+          "SURFACE_CROSS_SERVICE_BAIT": 179,
+          "INJECT_LURE_FILE": 269,
+          "OBSERVE_PASSIVE": 88
+        },
+        "Lateral Movement": {
+          "INCREASE_DECEPTION_DEPTH": 166,
+          "INJECT_LURE_FILE": 258,
+          "OBSERVE_PASSIVE": 325,
+          "ESCALATE_CONTAINMENT": 145,
+          "SURFACE_CROSS_SERVICE_BAIT": 18,
+          "APPLY_LIGHT_TARPIT": 2
+        }
+      },
+      "per_persona": {
+        "AutomatedBot": {
+          "episodes": 103,
+          "mean_reward": 0.2427,
+          "mean_dwell_sec": 16.52,
+          "mean_unique_ttps": 0.67,
+          "premature_disconnect_rate": 0.0
+        },
+        "OpportunisticHuman": {
+          "episodes": 125,
+          "mean_reward": 41.3167,
+          "mean_dwell_sec": 273.25,
+          "mean_unique_ttps": 9.68,
+          "premature_disconnect_rate": 0.0
+        },
+        "CautiousAPT": {
+          "episodes": 72,
+          "mean_reward": 36.94,
+          "mean_dwell_sec": 305.62,
+          "mean_unique_ttps": 8.403,
+          "premature_disconnect_rate": 0.3333
+        }
+      }
+    },
+    "linucb_v2_unmasked": {
+      "policy_type": "linucb_v2",
+      "policy_version": "linucb-v2-unmasked-ablation",
+      "feature_dim": 51,
+      "enforce_eligibility": false,
+      "episodes": 300,
+      "mean_episode_reward": 25.4253,
+      "std_episode_reward": 20.2797,
+      "avg_human_dwell_sec": 276.78,
+      "avg_unique_ttps": 5.98,
+      "premature_disconnect_rate": 0.0867,
+      "honeytoken_capture_rate": 0.6067,
+      "pivot_capture_rate": 0.4833,
+      "ineligible_actions_selected": 173,
+      "action_distribution_by_tactic": {
+        "(none)": {
+          "OBSERVE_PASSIVE": 101,
+          "ESCALATE_CONTAINMENT": 11
+        },
+        "Credential Access": {
+          "INCREASE_DECEPTION_DEPTH": 335,
+          "SURFACE_CROSS_SERVICE_BAIT": 124,
+          "INJECT_LURE_FILE": 161,
+          "ESCALATE_CONTAINMENT": 341,
+          "OBSERVE_PASSIVE": 435,
+          "APPLY_LIGHT_TARPIT": 18
+        },
+        "Defense Evasion": {
+          "INJECT_LURE_FILE": 309,
+          "INCREASE_DECEPTION_DEPTH": 391,
+          "SURFACE_CROSS_SERVICE_BAIT": 179,
+          "ESCALATE_CONTAINMENT": 199,
+          "OBSERVE_PASSIVE": 241,
+          "APPLY_LIGHT_TARPIT": 18
+        },
+        "Discovery": {
+          "SURFACE_CROSS_SERVICE_BAIT": 201,
+          "INCREASE_DECEPTION_DEPTH": 213,
+          "INJECT_LURE_FILE": 148,
+          "ESCALATE_CONTAINMENT": 268,
+          "OBSERVE_PASSIVE": 387,
+          "APPLY_LIGHT_TARPIT": 18
+        },
+        "Execution": {
+          "INCREASE_DECEPTION_DEPTH": 32,
+          "INJECT_LURE_FILE": 22,
+          "ESCALATE_CONTAINMENT": 135,
+          "OBSERVE_PASSIVE": 196
+        },
+        "Exfiltration": {
+          "ESCALATE_CONTAINMENT": 174,
+          "OBSERVE_PASSIVE": 286,
+          "APPLY_LIGHT_TARPIT": 18,
+          "INJECT_LURE_FILE": 18,
+          "INCREASE_DECEPTION_DEPTH": 79,
+          "SURFACE_CROSS_SERVICE_BAIT": 38
+        },
+        "Initial Access": {
+          "INJECT_LURE_FILE": 309,
+          "INCREASE_DECEPTION_DEPTH": 363,
+          "SURFACE_CROSS_SERVICE_BAIT": 179,
+          "OBSERVE_PASSIVE": 58,
+          "ESCALATE_CONTAINMENT": 45
+        },
+        "Lateral Movement": {
+          "INCREASE_DECEPTION_DEPTH": 195,
+          "OBSERVE_PASSIVE": 317,
+          "INJECT_LURE_FILE": 126,
+          "APPLY_LIGHT_TARPIT": 18,
+          "ESCALATE_CONTAINMENT": 181,
+          "SURFACE_CROSS_SERVICE_BAIT": 22
+        }
+      },
+      "per_persona": {
+        "AutomatedBot": {
+          "episodes": 103,
+          "mean_reward": 0.2427,
+          "mean_dwell_sec": 16.52,
+          "mean_unique_ttps": 0.67,
+          "premature_disconnect_rate": 0.0
+        },
+        "OpportunisticHuman": {
+          "episodes": 125,
+          "mean_reward": 41.1079,
+          "mean_dwell_sec": 271.95,
+          "mean_unique_ttps": 9.272,
+          "premature_disconnect_rate": 0.024
+        },
+        "CautiousAPT": {
+          "episodes": 72,
+          "mean_reward": 34.2236,
+          "mean_dwell_sec": 285.18,
+          "mean_unique_ttps": 7.861,
+          "premature_disconnect_rate": 0.3194
+        }
+      }
+    },
+    "linucb_v2_masked": {
+      "policy_type": "linucb_v2",
+      "policy_version": "linucb-v2",
+      "feature_dim": 51,
+      "enforce_eligibility": true,
+      "episodes": 300,
+      "mean_episode_reward": 26.4019,
+      "std_episode_reward": 20.4877,
+      "avg_human_dwell_sec": 287.04,
+      "avg_unique_ttps": 6.147,
+      "premature_disconnect_rate": 0.05,
+      "honeytoken_capture_rate": 0.6167,
+      "pivot_capture_rate": 0.4833,
+      "ineligible_actions_selected": 0,
+      "action_distribution_by_tactic": {
+        "(none)": {
+          "OBSERVE_PASSIVE": 112
+        },
+        "Credential Access": {
+          "SURFACE_CROSS_SERVICE_BAIT": 101,
+          "INCREASE_DECEPTION_DEPTH": 311,
+          "INJECT_LURE_FILE": 190,
+          "ESCALATE_CONTAINMENT": 239,
+          "OBSERVE_PASSIVE": 627,
+          "APPLY_LIGHT_TARPIT": 12
+        },
+        "Defense Evasion": {
+          "INJECT_LURE_FILE": 323,
+          "SURFACE_CROSS_SERVICE_BAIT": 174,
+          "INCREASE_DECEPTION_DEPTH": 361,
+          "ESCALATE_CONTAINMENT": 154,
+          "OBSERVE_PASSIVE": 297,
+          "APPLY_LIGHT_TARPIT": 12
+        },
+        "Discovery": {
+          "INJECT_LURE_FILE": 169,
+          "INCREASE_DECEPTION_DEPTH": 187,
+          "ESCALATE_CONTAINMENT": 239,
+          "SURFACE_CROSS_SERVICE_BAIT": 71,
+          "OBSERVE_PASSIVE": 506,
+          "APPLY_LIGHT_TARPIT": 12
+        },
+        "Execution": {
+          "OBSERVE_PASSIVE": 264,
+          "INCREASE_DECEPTION_DEPTH": 54,
+          "INJECT_LURE_FILE": 33,
+          "ESCALATE_CONTAINMENT": 133,
+          "APPLY_LIGHT_TARPIT": 5
+        },
+        "Exfiltration": {
+          "INCREASE_DECEPTION_DEPTH": 138,
+          "ESCALATE_CONTAINMENT": 200,
+          "OBSERVE_PASSIVE": 435,
+          "APPLY_LIGHT_TARPIT": 10,
+          "SURFACE_CROSS_SERVICE_BAIT": 20,
+          "INJECT_LURE_FILE": 4
+        },
+        "Initial Access": {
+          "INJECT_LURE_FILE": 322,
+          "SURFACE_CROSS_SERVICE_BAIT": 174,
+          "INCREASE_DECEPTION_DEPTH": 278,
+          "ESCALATE_CONTAINMENT": 13,
+          "OBSERVE_PASSIVE": 31
+        },
+        "Lateral Movement": {
+          "INCREASE_DECEPTION_DEPTH": 262,
+          "INJECT_LURE_FILE": 153,
+          "ESCALATE_CONTAINMENT": 203,
+          "OBSERVE_PASSIVE": 355,
+          "APPLY_LIGHT_TARPIT": 9,
+          "SURFACE_CROSS_SERVICE_BAIT": 18
+        }
+      },
+      "per_persona": {
+        "AutomatedBot": {
+          "episodes": 103,
+          "mean_reward": 0.2427,
+          "mean_dwell_sec": 16.52,
+          "mean_unique_ttps": 0.67,
+          "premature_disconnect_rate": 0.0
+        },
+        "OpportunisticHuman": {
+          "episodes": 125,
+          "mean_reward": 41.6851,
+          "mean_dwell_sec": 274.37,
+          "mean_unique_ttps": 9.368,
+          "premature_disconnect_rate": 0.0
+        },
+        "CautiousAPT": {
+          "episodes": 72,
+          "mean_reward": 37.2909,
+          "mean_dwell_sec": 309.03,
+          "mean_unique_ttps": 8.389,
+          "premature_disconnect_rate": 0.2083
+        }
+      }
+    }
+  },
+  "ablation_summary": {
+    "masking_only_delta": {
+      "mean_episode_reward": 4.4726,
+      "avg_human_dwell_sec": 40.74,
+      "avg_unique_ttps": 1.067,
+      "premature_disconnect_rate": -0.0633,
+      "honeytoken_capture_rate": 0.0434,
+      "pivot_capture_rate": 0.0334,
+      "ineligible_actions_selected": -390,
+      "per_persona_reward": {
+        "AutomatedBot": 0.4951,
+        "CautiousAPT": 11.0216,
+        "OpportunisticHuman": 3.9779
+      }
+    },
+    "attack_features_only_delta": {
+      "mean_episode_reward": 0.2377,
+      "avg_human_dwell_sec": 1.96,
+      "avg_unique_ttps": -0.133,
+      "premature_disconnect_rate": -0.03,
+      "honeytoken_capture_rate": 0.0,
+      "pivot_capture_rate": 0.0066,
+      "ineligible_actions_selected": 0,
+      "per_persona_reward": {
+        "AutomatedBot": 0.0,
+        "CautiousAPT": 0.3509,
+        "OpportunisticHuman": 0.3684
+      }
+    },
+    "combined_delta": {
+      "mean_episode_reward": 4.7103,
+      "avg_human_dwell_sec": 42.7,
+      "avg_unique_ttps": 0.934,
+      "premature_disconnect_rate": -0.0933,
+      "honeytoken_capture_rate": 0.0434,
+      "pivot_capture_rate": 0.04,
+      "ineligible_actions_selected": -390,
+      "per_persona_reward": {
+        "AutomatedBot": 0.4951,
+        "CautiousAPT": 11.3725,
+        "OpportunisticHuman": 4.3463
+      }
+    },
+    "unmasked_attack_features_delta": {
+      "mean_episode_reward": 3.7337,
+      "avg_human_dwell_sec": 32.44,
+      "avg_unique_ttps": 0.767,
+      "premature_disconnect_rate": -0.0566,
+      "honeytoken_capture_rate": 0.0334,
+      "pivot_capture_rate": 0.04,
+      "ineligible_actions_selected": -217,
+      "per_persona_reward": {
+        "AutomatedBot": 0.4951,
+        "CautiousAPT": 8.3052,
+        "OpportunisticHuman": 3.7691
+      }
+    }
+  }
+}

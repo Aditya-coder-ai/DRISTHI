@@ -66,6 +66,7 @@ def rl_decide(
             execution_mode=log_entry.execution_mode,
             guardrail_override=log_entry.guardrail_override,
             guardrail_reason=log_entry.guardrail_reason,
+            ineligible_reasons=log_entry.ineligible_reasons or {},
             action_scores=log_entry.action_scores or {},
             policy_version=log_entry.policy_version,
             policy_type=log_entry.policy_type,

@@ -22,6 +22,12 @@ class RLStateSnapshotInput(BaseModel):
     cross_service_pivot_detected: Optional[bool] = None
     current_risk_score: Optional[float] = Field(None, ge=0.0, le=100.0)
     previous_action_id: Optional[int] = Field(None, ge=0, le=ACTION_DIM - 1)
+    observed_techniques: Optional[List[str]] = None
+    observed_tactics: Optional[List[str]] = None
+    technique_counts: Optional[Dict[str, int]] = None
+    tactic_counts: Optional[Dict[str, int]] = None
+    recent_techniques: Optional[List[str]] = None
+    recent_tactics: Optional[List[str]] = None
 
 
 class RLDecideRequest(BaseModel):
@@ -59,12 +65,20 @@ class RLDecideResponse(BaseModel):
     execution_mode: str
     guardrail_override: bool
     guardrail_reason: Optional[str] = None
+    ineligible_reasons: Dict[str, str] = Field(default_factory=dict)
     action_scores: Dict[str, float] = Field(default_factory=dict)
     policy_version: str
     policy_type: str
     reasoning: str
     state_snapshot: Dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
+
+    @field_validator("ineligible_reasons", mode="before")
+    @classmethod
+    def _coerce_ineligible_reasons(cls, value: Any) -> Dict[str, str]:
+        if value is None:
+            return {}
+        return {str(k): str(v) for k, v in dict(value).items()}
 
 
 class RLFeedbackRequest(BaseModel):
@@ -134,7 +148,7 @@ class RLPolicyConfigUpdate(BaseModel):
     """Patch payload for PATCH /api/v1/rl/policy."""
 
     execution_mode: Optional[str] = Field(None, description="disabled, shadow, or active")
-    policy_type: Optional[str] = Field(None, description="linucb or rule_baseline")
+    policy_type: Optional[str] = Field(None, description="linucb, linucb_v2, or rule_baseline")
     max_lures_per_session: Optional[int] = Field(None, ge=0, le=10)
     max_depth_increases_per_session: Optional[int] = Field(None, ge=0, le=10)
     max_cross_service_baits_per_session: Optional[int] = Field(None, ge=0, le=5)
@@ -160,7 +174,7 @@ class RLPolicyConfigUpdate(BaseModel):
         if value is None:
             return None
         clean = value.strip().lower()
-        valid = {"linucb", "rule_baseline"}
+        valid = {"linucb", "linucb_v2", "rule_baseline"}
         if clean not in valid:
             raise ValueError(f"Invalid policy_type '{value}'. Must be one of {sorted(valid)}")
         return clean
@@ -192,12 +206,20 @@ class RLDecisionLogItem(BaseModel):
     executed_action: str
     guardrail_override: bool
     guardrail_reason: Optional[str] = None
+    ineligible_reasons: Dict[str, str] = Field(default_factory=dict)
     action_scores: Dict[str, float] = Field(default_factory=dict)
     confidence: float
     directive_payload: Dict[str, Any] = Field(default_factory=dict)
     reasoning: str
     state_snapshot: Dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
+
+    @field_validator("ineligible_reasons", mode="before")
+    @classmethod
+    def _coerce_ineligible_reasons(cls, value: Any) -> Dict[str, str]:
+        if value is None:
+            return {}
+        return {str(k): str(v) for k, v in dict(value).items()}
 
 
 class PaginatedRLDecisionsResponse(BaseModel):

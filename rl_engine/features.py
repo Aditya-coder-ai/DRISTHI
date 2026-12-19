@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from rl_engine.attack_features import (
+    RECENT_WINDOW_SIZE,
+    extract_mitre_stats_from_mappings,
+    normalize_technique_id,
+    parse_tactics,
+)
 from rl_engine.schemas import DeceptionAction, SessionState
 
 _ASSET_TYPE_MAP = {
@@ -86,6 +92,62 @@ def is_human_interactive(state: SessionState) -> bool:
     return False
 
 
+def apply_event_mitre_mappings(
+    state: SessionState,
+    mappings: Iterable[Tuple[Optional[str], Optional[str]]],
+    *,
+    recent_window: int = RECENT_WINDOW_SIZE,
+) -> SessionState:
+    """Incrementally updates a SessionState with (technique_id, tactic) pairs from an AttackEvent."""
+    observed_techs = list(state.observed_techniques)
+    observed_tech_set = set(observed_techs)
+    observed_tactics = list(state.observed_tactics)
+    observed_tactic_set = set(observed_tactics)
+    tech_counts = dict(state.technique_counts)
+    tactic_counts = dict(state.tactic_counts)
+    recent_techs = list(state.recent_techniques)
+    recent_tactics = list(state.recent_tactics)
+
+    for raw_tid, raw_tactic in mappings:
+        tid = normalize_technique_id(raw_tid)
+        if tid:
+            if tid not in observed_tech_set:
+                observed_tech_set.add(tid)
+                observed_techs.append(tid)
+            tech_counts[tid] = int(tech_counts.get(tid, 0)) + 1
+            if tid in recent_techs:
+                recent_techs.remove(tid)
+            recent_techs.append(tid)
+            if len(recent_techs) > recent_window:
+                recent_techs = recent_techs[-recent_window:]
+
+        for tactic in parse_tactics(raw_tactic):
+            if tactic not in observed_tactic_set:
+                observed_tactic_set.add(tactic)
+                observed_tactics.append(tactic)
+            tactic_counts[tactic] = int(tactic_counts.get(tactic, 0)) + 1
+            if tactic in recent_tactics:
+                recent_tactics.remove(tactic)
+            recent_tactics.append(tactic)
+            if len(recent_tactics) > recent_window:
+                recent_tactics = recent_tactics[-recent_window:]
+
+    return state.model_copy(
+        update={
+            "unique_mitre_techniques_count": max(
+                state.unique_mitre_techniques_count,
+                len(observed_tech_set),
+            ),
+            "observed_techniques": observed_techs,
+            "observed_tactics": observed_tactics,
+            "technique_counts": tech_counts,
+            "tactic_counts": tactic_counts,
+            "recent_techniques": recent_techs,
+            "recent_tactics": recent_tactics,
+        }
+    )
+
+
 def build_session_state(
     *,
     primary_service: Optional[str],
@@ -93,6 +155,7 @@ def build_session_state(
     last_seen: Any,
     events: Sequence[Dict[str, Any]],
     mitre_technique_ids: Optional[Iterable[str]] = None,
+    mitre_mappings: Optional[Iterable[Tuple[Optional[str], Optional[str]]]] = None,
     has_lateral_movement_incident: bool = False,
     incident_risk_score: Optional[float] = None,
     attacker_risk_score: Optional[float] = None,
@@ -180,6 +243,24 @@ def build_session_state(
 
     prev_action_val = int(previous_action_id) if 0 <= int(previous_action_id) < len(DeceptionAction) else 0
 
+    # Aggregate chronological ATT&CK mappings (handles missing, multi-mapping, and multi-tactic strings)
+    mapping_pairs: List[Tuple[Optional[str], Optional[str]]] = []
+    if mitre_mappings is not None:
+        mapping_pairs.extend(mitre_mappings)
+    else:
+        for ev in events:
+            for m in ev.get("mitre_techniques") or ():
+                if isinstance(m, dict) and m.get("technique_id"):
+                    mapping_pairs.append((m.get("technique_id"), m.get("tactic")))
+                elif isinstance(m, str) and m.strip():
+                    mapping_pairs.append((m.strip(), None))
+        if not mapping_pairs and mitre_technique_ids:
+            mapping_pairs.extend((tid, None) for tid in mitre_technique_ids)
+
+    attack_stats = extract_mitre_stats_from_mappings(mapping_pairs)
+    for tid in attack_stats["observed_techniques"]:  # type: ignore[union-attr]
+        derived_mitre_ids.add(tid)
+
     return SessionState(
         asset_type=normalize_asset_type(inferred_service),
         session_duration_sec=duration_sec,
@@ -191,4 +272,10 @@ def build_session_state(
         cross_service_pivot_detected=pivot_detected,
         current_risk_score=current_risk_score,
         previous_action_id=prev_action_val,
+        observed_techniques=attack_stats["observed_techniques"],  # type: ignore[arg-type]
+        observed_tactics=attack_stats["observed_tactics"],        # type: ignore[arg-type]
+        technique_counts=attack_stats["technique_counts"],        # type: ignore[arg-type]
+        tactic_counts=attack_stats["tactic_counts"],              # type: ignore[arg-type]
+        recent_techniques=attack_stats["recent_techniques"],      # type: ignore[arg-type]
+        recent_tactics=attack_stats["recent_tactics"],            # type: ignore[arg-type]
     )

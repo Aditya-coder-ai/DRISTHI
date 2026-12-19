@@ -38,6 +38,7 @@ from backend.app.services.breadcrumb_service import BreadcrumbConflictError, Bre
 from backend.app.services.honeytoken_service import HoneytokenService
 from backend.app.services.webhook_service import WebhookDeliveryService
 from backend.app.websocket.manager import ws_manager
+from rl_engine.eligibility import compute_eligible_actions
 from rl_engine.features import build_session_state, normalize_asset_type
 from rl_engine.guardrails import CONTEXTUAL_LURES, apply_guardrails
 from rl_engine.policies import (
@@ -47,6 +48,7 @@ from rl_engine.policies import (
     RuleBaselinePolicy,
     load_policy_artifact,
 )
+from rl_engine.policies_v2 import AdaptiveRLPolicyV2, load_policy_v2_artifact
 from rl_engine.reward import compute_reward
 from rl_engine.schemas import (
     ACTION_DIM,
@@ -56,9 +58,10 @@ from rl_engine.schemas import (
     SessionState,
 )
 
-# Read-only cache of the versioned base artifact keyed by (resolved_path, mtime_ns).
+# Read-only cache of the versioned base artifacts keyed by (resolved_path, mtime_ns).
 # Callers MUST always call .clone() before any mutation or tenant binding.
 _BASE_ARTIFACT_CACHE: Dict[Tuple[str, int], AdaptiveRLPolicy] = {}
+_BASE_V2_ARTIFACT_CACHE: Dict[Tuple[str, int], AdaptiveRLPolicyV2] = {}
 
 _FORBIDDEN_BROADCAST_TERMS = (
     "password",
@@ -71,6 +74,44 @@ _FORBIDDEN_BROADCAST_TERMS = (
     "generated_credentials",
     "token_value",
 )
+
+_CANONICAL_INELIGIBLE_REASON_MAP: Dict[str, str] = {
+    "autonomous_containment_not_authorized": "requires_active_mode",
+    "no_distinct_target_asset_available": "no_secondary_asset",
+    "action_not_allowlisted": "not_allowlisted",
+    "insufficient_risk_or_tactic_signal_for_containment": "insufficient_escalation_signal",
+}
+
+
+def _normalize_ineligible_reasons(raw_reasons: Optional[Dict[str, str]]) -> Dict[str, str]:
+    """Maps eligibility reasons to canonical action names and short, secret-free codes."""
+    if not raw_reasons:
+        return {}
+    valid_actions = {a.name for a in DeceptionAction}
+    normalized: Dict[str, str] = {}
+    for raw_action, raw_reason in sorted(raw_reasons.items()):
+        action_key = str(raw_action).strip().upper()
+        if action_key not in valid_actions:
+            continue
+        reason_str = str(raw_reason or "").strip()
+        if not reason_str:
+            continue
+        code = _CANONICAL_INELIGIBLE_REASON_MAP.get(reason_str)
+        if code is None:
+            if reason_str.startswith("max_lures_per_session_reached"):
+                code = "max_lures_reached"
+            elif reason_str.startswith("max_depth_increases_per_session_reached"):
+                code = "max_depth_increases_reached"
+            elif reason_str.startswith("max_cross_service_baits_per_session_reached"):
+                code = "max_cross_service_baits_reached"
+            else:
+                sanitized = str(sanitize_credentials({"r": reason_str}).get("r", "restricted"))
+                if any(term in sanitized.lower() for term in _FORBIDDEN_BROADCAST_TERMS):
+                    code = "restricted"
+                else:
+                    code = sanitized[:64]
+        normalized[action_key] = code
+    return normalized
 
 
 def _strip_secret_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -113,6 +154,29 @@ def load_cached_base_artifact(artifact_path: Optional[str] = None) -> Optional[A
         return None
 
 
+def load_cached_v2_artifact(artifact_path: Optional[str] = None) -> Optional[AdaptiveRLPolicyV2]:
+    """Safely loads and caches the immutable base LinUCB v2 artifact if present on disk."""
+    raw_path = artifact_path or settings.RL_DEFAULT_V2_ARTIFACT_PATH
+    if not raw_path:
+        return None
+    target = Path(raw_path)
+    if not target.exists():
+        return None
+    try:
+        stat = target.stat()
+        cache_key = (str(target.resolve()), stat.st_mtime_ns)
+        cached = _BASE_V2_ARTIFACT_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        loaded = load_policy_v2_artifact(target)
+        _BASE_V2_ARTIFACT_CACHE.clear()
+        _BASE_V2_ARTIFACT_CACHE[cache_key] = loaded
+        return loaded
+    except Exception as exc:
+        logger.warning("Failed to load RL v2 base artifact from %s: %s", target, exc)
+        return None
+
+
 class RLService:
     """Strictly tenant-scoped RL decisioning, guardrail enforcement, feedback, and audit service."""
 
@@ -122,10 +186,12 @@ class RLService:
         tenant_id: str,
         *,
         artifact_path: Optional[str] = None,
+        v2_artifact_path: Optional[str] = None,
     ):
         self.db = db
         self.tenant_id = tenant_id.strip()
         self.artifact_path = artifact_path
+        self.v2_artifact_path = v2_artifact_path
 
     # ------------------------------------------------------------------
     # Tenant Policy Configuration & Model Loading
@@ -150,9 +216,12 @@ class RLService:
 
         if record is not None:
             data = record.to_dict()
-            data["artifact_loaded"] = (record.model_state is not None) or (base_artifact is not None)
-            if not data["evaluation_metrics"] and base_artifact is not None:
-                data["evaluation_metrics"] = base_artifact.eval_metrics or {}
+            p_type = str(record.policy_type or "").lower()
+            v2_artifact = load_cached_v2_artifact(self.v2_artifact_path) if p_type == "linucb_v2" else None
+            active_base = v2_artifact if p_type == "linucb_v2" else base_artifact
+            data["artifact_loaded"] = (record.model_state is not None) or (active_base is not None)
+            if not data["evaluation_metrics"] and active_base is not None:
+                data["evaluation_metrics"] = active_base.eval_metrics or {}
             return data
 
         return {
@@ -204,12 +273,25 @@ class RLService:
         if merged_min > merged_max:
             raise ValueError(f"tarpit_min_ms ({merged_min}) must be <= tarpit_max_ms ({merged_max})")
 
+        prev_policy_type = str(record.policy_type or "").lower()
         for field, value in updates.items():
             if value is not None:
                 setattr(record, field, value)
 
+        new_policy_type = str(record.policy_type or "").lower()
+        if new_policy_type != prev_policy_type:
+            # Never reuse v1 weights with v2 feature schema or vice versa
+            record.model_state = None
+
         if payload.policy_type == "rule_baseline":
             record.policy_version = "rule-baseline-v1"
+        elif payload.policy_type == "linucb_v2":
+            v2_artifact = load_cached_v2_artifact(self.v2_artifact_path)
+            if v2_artifact is not None and record.model_state is None:
+                record.policy_version = v2_artifact.policy_version
+                record.evaluation_metrics = v2_artifact.eval_metrics or {}
+            elif record.model_state is None:
+                record.policy_version = "linucb-v2"
         elif payload.policy_type == "linucb" and base_artifact is not None and record.model_state is None:
             record.policy_version = base_artifact.policy_version
             record.evaluation_metrics = base_artifact.eval_metrics or {}
@@ -229,21 +311,59 @@ class RLService:
         )
 
     def _load_active_policy(self, record: Optional[RLTenantPolicy], cfg: Dict[str, Any]) -> DeceptionPolicy:
-        """Loads this tenant's isolated policy instance (never sharing mutable weights)."""
+        """Loads this tenant's isolated policy instance (never sharing mutable weights or mixing v1/v2)."""
         policy_type = str(cfg["policy_type"]).lower()
         if policy_type == "rule_baseline":
             return RuleBaselinePolicy(policy_version="rule-baseline-v1")
 
-        # 1. Prefer tenant-isolated weights stored in DB
-        if record is not None and record.model_state:
-            try:
-                policy = AdaptiveRLPolicy.from_state_dict(record.model_state)
-                policy.alpha = float(cfg["exploration_alpha"])
-                return policy
-            except Exception as exc:
-                logger.warning("Failed to deserialize RL model_state for tenant %s: %s", self.tenant_id, exc)
+        if policy_type == "linucb_v2":
+            if record is not None and record.model_state:
+                if record.model_state.get("policy_type") == "linucb_v2":
+                    try:
+                        policy_v2 = AdaptiveRLPolicyV2.from_state_dict(record.model_state)
+                        policy_v2.alpha = float(cfg["exploration_alpha"])
+                        return policy_v2
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to deserialize LinUCB v2 model_state for tenant %s: %s",
+                            self.tenant_id,
+                            exc,
+                        )
+                else:
+                    logger.warning(
+                        "Ignoring incompatible model_state (policy_type=%s) for linucb_v2 tenant %s",
+                        record.model_state.get("policy_type"),
+                        self.tenant_id,
+                    )
 
-        # 2. Otherwise clone the immutable base artifact
+            v2_artifact = load_cached_v2_artifact(self.v2_artifact_path)
+            if v2_artifact is not None:
+                cloned_v2 = v2_artifact.clone()
+                cloned_v2.alpha = float(cfg["exploration_alpha"])
+                return cloned_v2
+
+            return AdaptiveRLPolicyV2(
+                alpha=float(cfg["exploration_alpha"]),
+                policy_version=str(cfg.get("policy_version") or "linucb-v2-coldstart"),
+            )
+
+        # 1. Prefer tenant-isolated v1 weights stored in DB
+        if record is not None and record.model_state:
+            if record.model_state.get("policy_type", "linucb") == "linucb":
+                try:
+                    policy = AdaptiveRLPolicy.from_state_dict(record.model_state)
+                    policy.alpha = float(cfg["exploration_alpha"])
+                    return policy
+                except Exception as exc:
+                    logger.warning("Failed to deserialize RL model_state for tenant %s: %s", self.tenant_id, exc)
+            else:
+                logger.warning(
+                    "Ignoring incompatible model_state (policy_type=%s) for linucb v1 tenant %s",
+                    record.model_state.get("policy_type"),
+                    self.tenant_id,
+                )
+
+        # 2. Otherwise clone the immutable v1 base artifact
         base_artifact = load_cached_base_artifact(self.artifact_path)
         if base_artifact is not None:
             cloned = base_artifact.clone()
@@ -326,14 +446,24 @@ class RLService:
         )
         event_ids = [ev.event_id for ev in events]
 
-        mitre_ids: List[str] = []
+        mitre_mapping_pairs: List[Tuple[Optional[str], Optional[str]]] = []
         if event_ids:
+            ev_rank = {eid: idx for idx, eid in enumerate(event_ids)}
             m_rows = (
-                self.db.query(MitreMapping.technique_id)
+                self.db.query(
+                    MitreMapping.event_id,
+                    MitreMapping.technique_id,
+                    MitreMapping.tactic,
+                    MitreMapping.id,
+                )
                 .filter(MitreMapping.event_id.in_(event_ids))
                 .all()
             )
-            mitre_ids = [str(r[0]) for r in m_rows if r[0]]
+            m_rows.sort(key=lambda r: (ev_rank.get(r[0], 0), int(r[3] or 0)))
+            mitre_mapping_pairs = [
+                (str(r[1]) if r[1] else None, str(r[2]) if r[2] else None)
+                for r in m_rows
+            ]
 
         lm_exists = (
             self.db.query(LateralMovementIncident.incident_id)
@@ -411,7 +541,7 @@ class RLService:
             first_seen=session.first_seen,
             last_seen=session.last_seen,
             events=event_dicts,
-            mitre_technique_ids=mitre_ids,
+            mitre_mappings=mitre_mapping_pairs,
             has_lateral_movement_incident=lm_exists,
             incident_risk_score=incident_risk,
             attacker_risk_score=attacker_risk,
@@ -651,25 +781,7 @@ class RLService:
         guardrail_cfg = self._build_guardrail_config(cfg)
         policy = self._load_active_policy(record, cfg)
 
-        # Compute policy recommendation:
-        # Pure exploitation (effective_alpha=0.0) whenever online_learning_enabled=False or mode != ACTIVE.
-        # Only explore using the tenant's configured exploration_alpha (never inheriting training alpha=4.0).
-        allow_explore = bool(
-            req.explore
-            and mode == ExecutionMode.ACTIVE
-            and cfg.get("online_learning_enabled", False)
-        )
-        effective_alpha = float(cfg["exploration_alpha"]) if allow_explore else 0.0
-        if isinstance(policy, AdaptiveRLPolicy):
-            decision = policy.select_action(
-                state,
-                explore=allow_explore,
-                alpha_override=effective_alpha,
-            )
-        else:
-            decision = policy.select_action(state, explore=allow_explore)
-
-        # Check distinct target asset availability strictly inside this tenant
+        # Check distinct target asset availability & per-session counts BEFORE selection (used by v2 eligibility + guardrails)
         source_asset = self._find_source_asset(resolved_asset_id, state.asset_type)
         has_distinct_target = (
             self._find_target_asset(
@@ -680,9 +792,46 @@ class RLService:
             if source_asset is not None
             else False
         )
+        session_counts = self._session_action_counts(req.session_id)
+
+        # Compute policy recommendation:
+        # Pure exploitation (effective_alpha=0.0) whenever online_learning_enabled=False or mode != ACTIVE.
+        # Only explore using the tenant's configured exploration_alpha (never inheriting training alpha=4.0).
+        allow_explore = bool(
+            req.explore
+            and mode == ExecutionMode.ACTIVE
+            and cfg.get("online_learning_enabled", False)
+        )
+        effective_alpha = float(cfg["exploration_alpha"]) if allow_explore else 0.0
+        ineligible_reasons: Dict[str, str] = {}
+        if isinstance(policy, AdaptiveRLPolicyV2):
+            eligible_actions, raw_ineligible_reasons = compute_eligible_actions(
+                state=state,
+                config=guardrail_cfg,
+                session_action_counts=session_counts,
+                has_distinct_target_asset=has_distinct_target,
+                allow_autonomous_containment=(mode == ExecutionMode.ACTIVE),
+            )
+            ineligible_reasons = _normalize_ineligible_reasons(raw_ineligible_reasons)
+            decision = policy.select_action(
+                state,
+                explore=allow_explore,
+                alpha_override=effective_alpha,
+                eligible_actions=eligible_actions,
+            )
+            state_vec_list = [round(float(v), 6) for v in state.to_vector_v2().tolist()]
+        elif isinstance(policy, AdaptiveRLPolicy):
+            decision = policy.select_action(
+                state,
+                explore=allow_explore,
+                alpha_override=effective_alpha,
+            )
+            state_vec_list = [round(float(v), 6) for v in state.to_vector().tolist()]
+        else:
+            decision = policy.select_action(state, explore=allow_explore)
+            state_vec_list = [round(float(v), 6) for v in state.to_vector().tolist()]
 
         # Enforce server-side per-session rate limits & mode guardrails
-        session_counts = self._session_action_counts(req.session_id)
         guardrail_result = apply_guardrails(
             decision=decision,
             execution_mode=mode,
@@ -716,7 +865,7 @@ class RLService:
             policy_version=decision.policy_version,
             policy_type=decision.policy_type,
             execution_mode=mode.value,
-            state_vector=[round(float(v), 6) for v in state.to_vector().tolist()],
+            state_vector=state_vec_list,
             state_snapshot=state.to_snapshot(),
             recommended_action_id=int(guardrail_result.recommended_action),
             recommended_action=guardrail_result.recommended_action.name,
@@ -724,6 +873,7 @@ class RLService:
             executed_action=guardrail_result.executed_action.name,
             guardrail_override=guardrail_result.guardrail_override,
             guardrail_reason=guardrail_result.guardrail_reason,
+            ineligible_reasons=ineligible_reasons,
             action_scores=decision.action_scores,
             confidence=decision.confidence,
             directive_payload=directive_payload,
@@ -749,6 +899,7 @@ class RLService:
                 "execution_mode": log_entry.execution_mode,
                 "guardrail_override": log_entry.guardrail_override,
                 "guardrail_reason": log_entry.guardrail_reason,
+                "ineligible_reasons": dict(log_entry.ineligible_reasons or {}),
                 "confidence": log_entry.confidence,
                 "policy_version": log_entry.policy_version,
                 "directive_payload": _strip_secret_fields(log_entry.directive_payload or {}),
@@ -870,51 +1021,89 @@ class RLService:
             decision_log.policy_version if decision_log is not None else str(cfg["policy_version"])
         )
 
+        active_policy_type = str(
+            decision_log.policy_type if decision_log is not None else cfg["policy_type"]
+        ).lower()
+        is_v2_transition = active_policy_type == "linucb_v2"
+        prev_vec_arr = prev_state.to_vector_v2() if is_v2_transition else prev_state.to_vector()
+        next_vec_arr = next_state.to_vector_v2() if is_v2_transition else next_state.to_vector()
+
         now = datetime.now(timezone.utc)
         exp_entry = RLExperienceLog(
             experience_id=f"rle-{uuid.uuid4().hex[:12]}",
             tenant_id=self.tenant_id,
             session_id=req.session_id,
             decision_id=decision_log.decision_id if decision_log is not None else None,
-            state_vector=[round(float(v), 6) for v in prev_state.to_vector().tolist()],
+            state_vector=[round(float(v), 6) for v in prev_vec_arr.tolist()],
             action=action_id,
             action_name=DeceptionAction(action_id).name,
             reward=breakdown.total,
             reward_breakdown=breakdown.model_dump(),
-            next_state_vector=[round(float(v), 6) for v in next_state.to_vector().tolist()],
+            next_state_vector=[round(float(v), 6) for v in next_vec_arr.tolist()],
             done=req.done,
             policy_version=policy_version,
             created_at=now,
         )
         self.db.add(exp_entry)
 
-        # Optional tenant-isolated online LinUCB update (never mutates shared base artifact)
+        # Optional tenant-isolated online LinUCB update (strictly separates v1 vs v2 weights)
         model_updated = False
-        if (
-            record is not None
-            and record.online_learning_enabled
-            and str(record.policy_type).lower() == "linucb"
-        ):
-            if record.model_state:
-                tenant_policy = AdaptiveRLPolicy.from_state_dict(record.model_state)
-            else:
-                base_artifact = load_cached_base_artifact(self.artifact_path)
-                tenant_policy = (
-                    base_artifact.clone()
-                    if base_artifact is not None
-                    else AdaptiveRLPolicy(
-                        alpha=float(record.exploration_alpha),
-                        policy_version=f"{record.policy_version}-tenant",
-                    )
+        record_policy_type = str(record.policy_type).lower() if record is not None else ""
+        if record is not None and record.online_learning_enabled and record_policy_type == "linucb_v2":
+            if not is_v2_transition:
+                logger.warning(
+                    "Skipping online v2 update for non-v2 decision (policy_type=%s) tenant=%s",
+                    active_policy_type,
+                    self.tenant_id,
                 )
-            tenant_policy.update_vector(
-                np.asarray(prev_state.to_vector(), dtype=np.float64),
-                action_id,
-                breakdown.total,
-            )
-            record.model_state = tenant_policy.to_state_dict()
-            record.updated_at = now
-            model_updated = True
+            else:
+                if record.model_state and record.model_state.get("policy_type") == "linucb_v2":
+                    tenant_v2 = AdaptiveRLPolicyV2.from_state_dict(record.model_state)
+                else:
+                    v2_base = load_cached_v2_artifact(self.v2_artifact_path)
+                    tenant_v2 = (
+                        v2_base.clone()
+                        if v2_base is not None
+                        else AdaptiveRLPolicyV2(
+                            alpha=float(record.exploration_alpha),
+                            policy_version=f"{record.policy_version}-tenant",
+                        )
+                    )
+                tenant_v2.update_vector(
+                    np.asarray(prev_state.to_vector_v2(), dtype=np.float64),
+                    action_id,
+                    breakdown.total,
+                )
+                record.model_state = tenant_v2.to_state_dict()
+                record.updated_at = now
+                model_updated = True
+        elif record is not None and record.online_learning_enabled and record_policy_type == "linucb":
+            if is_v2_transition:
+                logger.warning(
+                    "Skipping online v1 update for v2 decision tenant=%s",
+                    self.tenant_id,
+                )
+            else:
+                if record.model_state and record.model_state.get("policy_type", "linucb") == "linucb":
+                    tenant_policy = AdaptiveRLPolicy.from_state_dict(record.model_state)
+                else:
+                    base_artifact = load_cached_base_artifact(self.artifact_path)
+                    tenant_policy = (
+                        base_artifact.clone()
+                        if base_artifact is not None
+                        else AdaptiveRLPolicy(
+                            alpha=float(record.exploration_alpha),
+                            policy_version=f"{record.policy_version}-tenant",
+                        )
+                    )
+                tenant_policy.update_vector(
+                    np.asarray(prev_state.to_vector(), dtype=np.float64),
+                    action_id,
+                    breakdown.total,
+                )
+                record.model_state = tenant_policy.to_state_dict()
+                record.updated_at = now
+                model_updated = True
 
         self.db.commit()
         self.db.refresh(exp_entry)

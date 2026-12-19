@@ -97,6 +97,10 @@ class BackendSettings(BaseSettings):
         "RL_DEFAULT_ARTIFACT_PATH",
         str(PROJECT_ROOT / "rl_engine" / "artifacts" / "linucb_v1.json"),
     )
+    RL_DEFAULT_V2_ARTIFACT_PATH: str = os.getenv(
+        "RL_DEFAULT_V2_ARTIFACT_PATH",
+        str(PROJECT_ROOT / "rl_engine" / "artifacts" / "linucb_v2.json"),
+    )
 
 
 

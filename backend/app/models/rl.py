@@ -105,6 +105,7 @@ class RLDecisionLog(Base):
     executed_action = Column(String(64), nullable=False)
     guardrail_override = Column(Boolean, nullable=False, default=False)
     guardrail_reason = Column(String(256), nullable=True)
+    ineligible_reasons = Column(JSONType, nullable=True, default=dict)
     action_scores = Column(JSONType, nullable=False, default=dict)
     confidence = Column(Float, nullable=False, default=0.0)
     directive_payload = Column(JSONType, nullable=False, default=dict)
@@ -141,6 +142,7 @@ class RLDecisionLog(Base):
             "executed_action": self.executed_action,
             "guardrail_override": self.guardrail_override,
             "guardrail_reason": self.guardrail_reason,
+            "ineligible_reasons": self.ineligible_reasons or {},
             "action_scores": self.action_scores or {},
             "confidence": self.confidence,
             "directive_payload": self.directive_payload or {},

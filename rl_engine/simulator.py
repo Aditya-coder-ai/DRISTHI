@@ -7,6 +7,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
+from rl_engine.features import apply_event_mitre_mappings
 from rl_engine.reward import compute_reward
 from rl_engine.schemas import ACTION_DIM, ASSET_TYPES, STATE_DIM, DeceptionAction, SessionState
 
@@ -162,45 +163,56 @@ class DrishtiDeceptionEnv(gym.Env):  # type: ignore[misc]
 
         if self._persona == AttackerPersona.AUTOMATED_BOT:
             self._max_steps = int(self.np_random.integers(2, 5))
+            init_ttp = int(self.np_random.integers(0, 2))
             self._state = SessionState(
                 asset_type=asset_type,
                 session_duration_sec=float(self.np_random.uniform(2.0, 8.0)),
                 event_count=int(self.np_random.integers(8, 25)),
                 command_rate=float(self.np_random.uniform(24.0, 55.0)),
                 auth_failure_ratio=float(self.np_random.uniform(0.85, 1.0)),
-                unique_mitre_techniques_count=int(self.np_random.integers(0, 2)),
+                unique_mitre_techniques_count=init_ttp,
                 honeytoken_accessed=False,
                 cross_service_pivot_detected=False,
                 current_risk_score=float(self.np_random.uniform(15.0, 35.0)),
                 previous_action_id=int(DeceptionAction.OBSERVE_PASSIVE),
             )
+            if init_ttp > 0:
+                init_mappings = [("T1046", "Discovery")] if asset_type == "web" else [("T1110.001", "Credential Access")]
+                self._state = apply_event_mitre_mappings(self._state, init_mappings)
         elif self._persona == AttackerPersona.OPPORTUNISTIC_HUMAN:
             self._max_steps = int(self.np_random.integers(6, 11))
-            self._state = SessionState(
-                asset_type=asset_type,
-                session_duration_sec=float(self.np_random.uniform(18.0, 45.0)),
-                event_count=int(self.np_random.integers(3, 8)),
-                command_rate=float(self.np_random.uniform(2.5, 9.5)),
-                auth_failure_ratio=float(self.np_random.uniform(0.0, 0.45)),
-                unique_mitre_techniques_count=1,
-                honeytoken_accessed=False,
-                cross_service_pivot_detected=False,
-                current_risk_score=float(self.np_random.uniform(35.0, 60.0)),
-                previous_action_id=int(DeceptionAction.OBSERVE_PASSIVE),
+            self._state = apply_event_mitre_mappings(
+                SessionState(
+                    asset_type=asset_type,
+                    session_duration_sec=float(self.np_random.uniform(18.0, 45.0)),
+                    event_count=int(self.np_random.integers(3, 8)),
+                    command_rate=float(self.np_random.uniform(2.5, 9.5)),
+                    auth_failure_ratio=float(self.np_random.uniform(0.0, 0.45)),
+                    unique_mitre_techniques_count=1,
+                    honeytoken_accessed=False,
+                    cross_service_pivot_detected=False,
+                    current_risk_score=float(self.np_random.uniform(35.0, 60.0)),
+                    previous_action_id=int(DeceptionAction.OBSERVE_PASSIVE),
+                ),
+                [("T1078", "Initial Access / Defense Evasion")],
             )
         else:  # CAUTIOUS_APT
             self._max_steps = int(self.np_random.integers(7, 13))
-            self._state = SessionState(
-                asset_type=asset_type,
-                session_duration_sec=float(self.np_random.uniform(25.0, 65.0)),
-                event_count=int(self.np_random.integers(2, 5)),
-                command_rate=float(self.np_random.uniform(1.0, 4.5)),
-                auth_failure_ratio=float(self.np_random.uniform(0.0, 0.2)),
-                unique_mitre_techniques_count=1,
-                honeytoken_accessed=False,
-                cross_service_pivot_detected=False,
-                current_risk_score=float(self.np_random.uniform(28.0, 50.0)),
-                previous_action_id=int(DeceptionAction.OBSERVE_PASSIVE),
+            init_mappings = [("T1021.004", "Lateral Movement")] if asset_type == "ssh" else [("T1078", "Initial Access / Defense Evasion")]
+            self._state = apply_event_mitre_mappings(
+                SessionState(
+                    asset_type=asset_type,
+                    session_duration_sec=float(self.np_random.uniform(25.0, 65.0)),
+                    event_count=int(self.np_random.integers(2, 5)),
+                    command_rate=float(self.np_random.uniform(1.0, 4.5)),
+                    auth_failure_ratio=float(self.np_random.uniform(0.0, 0.2)),
+                    unique_mitre_techniques_count=1,
+                    honeytoken_accessed=False,
+                    cross_service_pivot_detected=False,
+                    current_risk_score=float(self.np_random.uniform(28.0, 50.0)),
+                    previous_action_id=int(DeceptionAction.OBSERVE_PASSIVE),
+                ),
+                init_mappings,
             )
 
         obs = self._state.to_vector().astype(np.float32)
@@ -394,7 +406,34 @@ class DrishtiDeceptionEnv(gym.Env):  # type: ignore[misc]
             cross_service_pivot_detected=prev_state.cross_service_pivot_detected or pivot_hit_this_step,
             current_risk_score=float(min(100.0, max(0.0, prev_state.current_risk_score + risk_delta))),
             previous_action_id=int(act),
+            observed_techniques=list(prev_state.observed_techniques),
+            observed_tactics=list(prev_state.observed_tactics),
+            technique_counts=dict(prev_state.technique_counts),
+            tactic_counts=dict(prev_state.tactic_counts),
+            recent_techniques=list(prev_state.recent_techniques),
+            recent_tactics=list(prev_state.recent_tactics),
         )
+        # Emit realistic DRISHTI ATT&CK technique/tactic signals per step
+        step_mappings: List[Tuple[str, str]] = []
+        if pivot_hit_this_step:
+            step_mappings.append(("T1078", "Initial Access / Defense Evasion / Lateral Movement"))
+            step_mappings.append(("T1552.001", "Credential Access"))
+            step_mappings.append(("T1021.004" if prev_state.asset_type == "ssh" else "T1021", "Lateral Movement"))
+        elif htk_hit_this_step:
+            step_mappings.append(("T1552.001", "Credential Access"))
+        elif new_mitre > 0:
+            if self._persona == AttackerPersona.AUTOMATED_BOT:
+                step_mappings.append(("T1110.001", "Credential Access"))
+            elif act == DeceptionAction.INCREASE_DECEPTION_DEPTH:
+                step_mappings.append(("T1083", "Discovery"))
+                if new_mitre >= 2:
+                    step_mappings.append(("T1082", "Discovery"))
+            elif act == DeceptionAction.INJECT_LURE_FILE:
+                step_mappings.append(("T1048", "Exfiltration"))
+            else:
+                step_mappings.append(("T1059.004", "Execution"))
+        if step_mappings:
+            next_state = apply_event_mitre_mappings(next_state, step_mappings)
         self._state = next_state
 
         breakdown = compute_reward(

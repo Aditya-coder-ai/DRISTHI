@@ -92,6 +92,14 @@ class SessionState(BaseModel):
     current_risk_score: float = Field(default=0.0, ge=0.0, le=100.0)
     previous_action_id: int = Field(default=int(DeceptionAction.OBSERVE_PASSIVE), ge=0, le=ACTION_DIM - 1)
 
+    # ATT&CK-aware session features (schema 2.0, backward-compatible defaults for v1)
+    observed_techniques: List[str] = Field(default_factory=list)
+    observed_tactics: List[str] = Field(default_factory=list)
+    technique_counts: Dict[str, int] = Field(default_factory=dict)
+    tactic_counts: Dict[str, int] = Field(default_factory=dict)
+    recent_techniques: List[str] = Field(default_factory=list)
+    recent_tactics: List[str] = Field(default_factory=list)
+
     @field_validator("asset_type", mode="before")
     @classmethod
     def _clean_asset_type(cls, value: Any) -> str:
@@ -139,6 +147,20 @@ class SessionState(BaseModel):
 
         return vec
 
+    def to_vector_v2(self) -> np.ndarray:
+        """Encodes state into the deterministic 51-dim ATT&CK-aware feature vector (schema 2.0)."""
+        from rl_engine.attack_features import build_attack_feature_vector
+
+        return build_attack_feature_vector(
+            base_v1_vector=self.to_vector(),
+            observed_techniques=self.observed_techniques,
+            observed_tactics=self.observed_tactics,
+            technique_counts=self.technique_counts,
+            tactic_counts=self.tactic_counts,
+            recent_techniques=self.recent_techniques,
+            recent_tactics=self.recent_tactics,
+        )
+
     def to_snapshot(self) -> Dict[str, Any]:
         """Returns a JSON-serializable, secret-free dictionary snapshot of the state."""
         return {
@@ -153,6 +175,12 @@ class SessionState(BaseModel):
             "current_risk_score": round(self.current_risk_score, 2),
             "previous_action_id": self.previous_action_id,
             "previous_action": DeceptionAction(self.previous_action_id).name,
+            "observed_techniques": list(self.observed_techniques),
+            "observed_tactics": list(self.observed_tactics),
+            "technique_counts": dict(self.technique_counts),
+            "tactic_counts": dict(self.tactic_counts),
+            "recent_techniques": list(self.recent_techniques),
+            "recent_tactics": list(self.recent_tactics),
         }
 
 

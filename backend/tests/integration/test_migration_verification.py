@@ -165,6 +165,17 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             ti_tok_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='threat_feed_tokens'")).scalar()
             assert ti_tok_count == 1
 
+            # Verify ineligible_reasons column from 0013 migration
+            rl_dec_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(rl_decision_logs)")).fetchall()}
+            assert "ineligible_reasons" in rl_dec_cols
+
+        # 3b. Verify 0013 downgrade cleanly removes ineligible_reasons without dropping rl_decision_logs
+        command.downgrade(alembic_cfg, "0012_threat_intel_blocklist")
+        with engine.connect() as conn:
+            rl_dec_cols_after = {row[1] for row in conn.execute(text("PRAGMA table_info(rl_decision_logs)")).fetchall()}
+            assert "ineligible_reasons" not in rl_dec_cols_after
+            assert conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_decision_logs'")).scalar() == 1
+
         # 4. Downgrade back to 0001_initial_schema to verify clean reversal
         command.downgrade(alembic_cfg, "0001_initial_schema")
 

@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 
 from rl_engine.features import is_automated_scanner, is_human_interactive
@@ -212,6 +212,7 @@ class AdaptiveRLPolicy(DeceptionPolicy):
         *,
         explore: bool = False,
         alpha_override: Optional[float] = None,
+        eligible_actions: Optional[Iterable[DeceptionAction | int]] = None,
     ) -> PolicyDecision:
         x = _augment_context(state.to_vector())
         if alpha_override is not None:
@@ -220,18 +221,35 @@ class AdaptiveRLPolicy(DeceptionPolicy):
             effective_alpha = self.alpha if explore else 0.0
         means, uncertainties, ucb_scores = self._score_all(x, effective_alpha)
 
-        # Deterministic tie-breaking favoring lowest action id (OBSERVE_PASSIVE is 0)
-        best_idx = 0
-        best_score = float(ucb_scores[0])
-        for a in range(1, self.action_dim):
+        if eligible_actions is None:
+            candidates: List[DeceptionAction] = list(DeceptionAction)
+        else:
+            seen = set()
+            candidates = []
+            for raw_a in eligible_actions:
+                act = DeceptionAction(int(raw_a))
+                if act not in seen:
+                    seen.add(act)
+                    candidates.append(act)
+            candidates.sort(key=lambda a: int(a))
+            if not candidates:
+                candidates = [DeceptionAction.OBSERVE_PASSIVE]
+
+        # Deterministic tie-breaking favoring lowest eligible action id (OBSERVE_PASSIVE is 0)
+        best_action = candidates[0]
+        best_idx = int(best_action)
+        best_score = float(ucb_scores[best_idx])
+        for act in candidates[1:]:
+            a = int(act)
             candidate = float(ucb_scores[a])
             if candidate > best_score + 1e-12:
                 best_score = candidate
                 best_idx = a
+                best_action = act
 
-        chosen = DeceptionAction(best_idx)
+        chosen = best_action
         action_scores = {
-            DeceptionAction(a).name: round(float(ucb_scores[a]), 4) for a in range(self.action_dim)
+            act.name: round(float(ucb_scores[int(act)]), 4) for act in candidates
         }
 
         # Confidence combines inverse posterior uncertainty (calibrated via Ridge covariance)
@@ -239,15 +257,25 @@ class AdaptiveRLPolicy(DeceptionPolicy):
         confidence = float(np.clip(1.0 / (1.0 + chosen_unc), 0.0, 1.0))
 
         mode_label = (
-            f"UCB exploration"
+            "UCB exploration"
             if effective_alpha > 0.0
             else "greedy exploitation"
         )
-        reasoning = (
-            f"LinUCB ({mode_label}, effective_alpha={effective_alpha:.2f}) selected {chosen.name} "
-            f"(pred={means[best_idx]:.3f}, unc={chosen_unc:.3f}, score={ucb_scores[best_idx]:.3f}, "
-            f"arm_updates={int(self.action_counts[best_idx])})."
-        )
+        if eligible_actions is None:
+            reasoning = (
+                f"LinUCB ({mode_label}, effective_alpha={effective_alpha:.2f}) selected {chosen.name} "
+                f"(pred={means[best_idx]:.3f}, unc={chosen_unc:.3f}, score={ucb_scores[best_idx]:.3f}, "
+                f"arm_updates={int(self.action_counts[best_idx])})."
+            )
+        else:
+            restricted_count = self.action_dim - len(candidates)
+            reasoning = (
+                f"LinUCB ({mode_label}, effective_alpha={effective_alpha:.2f}, "
+                f"eligible={len(candidates)}/{self.action_dim}, restricted={restricted_count}) "
+                f"selected {chosen.name} "
+                f"(pred={means[best_idx]:.3f}, unc={chosen_unc:.3f}, score={ucb_scores[best_idx]:.3f}, "
+                f"arm_updates={int(self.action_counts[best_idx])})."
+            )
 
         return PolicyDecision(
             action=chosen,
