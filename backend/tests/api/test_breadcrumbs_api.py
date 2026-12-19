@@ -68,7 +68,7 @@ def seed_tenants_and_assets(test_db: Session):
             config_metadata={"hostname": "cyber-db.internal", "port_pg": 5432, "service": "database"},
         ),
         Honeytoken(
-            token_id="htk-existing-a-01",
+            token_id="htk-a-01",
             tenant_id=TENANT_A,
             asset_id="db-001",
             token_type="database_credential",
@@ -193,14 +193,14 @@ def test_create_breadcrumb_existing_token_duplicate_and_validation(client: TestC
         "source_asset_id": "ftp-001",
         "target_asset_id": "db-001",
         "placement_path": "/ftp/db_backup.conf",
-        "honeytoken_id": "htk-existing-a-01",
+        "honeytoken_id": "htk-a-01",
     }
     res = client.post("/api/v1/breadcrumbs", headers={"X-Tenant-ID": TENANT_A}, json=payload)
     assert res.status_code == 201
     data = res.json()
     assert data["artifact"]["artifact_type"] == "db_backup_conf"
     assert data["artifact"]["contains_plaintext_secret"] is False
-    assert "<PLANTED_SECRET_FOR_htk-existing-a-01>" in data["artifact"]["content"]
+    assert "<PLANTED_SECRET_FOR_htk-a-01>" in data["artifact"]["content"]
 
     # Duplicate edge -> 409
     dup = client.post("/api/v1/breadcrumbs", headers={"X-Tenant-ID": TENANT_A}, json=payload)
@@ -227,7 +227,7 @@ def test_create_breadcrumb_existing_token_duplicate_and_validation(client: TestC
             "source_asset_id": "ssh-001",
             "target_asset_id": "ssh-001",
             "placement_path": "/home/admin/.env",
-            "honeytoken_id": "htk-existing-a-01",
+            "honeytoken_id": "htk-a-01",
         },
     )
     assert self_res.status_code == 422
@@ -258,7 +258,7 @@ def test_cross_tenant_link_creation_and_deletion_blocked(client: TestClient):
             "source_asset_id": "ssh-b-001",
             "target_asset_id": "db-001",
             "placement_path": "/home/admin/.env",
-            "honeytoken_id": "htk-existing-a-01",
+            "honeytoken_id": "htk-a-01",
         },
     )
     assert r1.status_code == 403
@@ -271,7 +271,7 @@ def test_cross_tenant_link_creation_and_deletion_blocked(client: TestClient):
             "source_asset_id": "ssh-001",
             "target_asset_id": "db-b-001",
             "placement_path": "/home/admin/.env",
-            "honeytoken_id": "htk-existing-a-01",
+            "honeytoken_id": "htk-a-01",
         },
     )
     assert r2.status_code == 403
@@ -298,7 +298,7 @@ def test_cross_tenant_link_creation_and_deletion_blocked(client: TestClient):
             "source_asset_id": "ssh-001",
             "target_asset_id": "db-001",
             "placement_path": "/home/admin/.env",
-            "honeytoken_id": "htk-existing-a-01",
+            "honeytoken_id": "htk-a-01",
         },
     )
     assert r4.status_code == 403
@@ -311,7 +311,7 @@ def test_cross_tenant_link_creation_and_deletion_blocked(client: TestClient):
             "source_asset_id": "ssh-001",
             "target_asset_id": "db-001",
             "placement_path": "/home/admin/.env",
-            "honeytoken_id": "htk-existing-a-01",
+            "honeytoken_id": "htk-a-01",
         },
     )
     assert created.status_code == 201
@@ -329,7 +329,7 @@ def test_delete_breadcrumb_soft_revoke_and_hard_delete(client: TestClient):
             "source_asset_id": "ssh-001",
             "target_asset_id": "db-001",
             "placement_path": "/home/admin/.env",
-            "honeytoken_id": "htk-existing-a-01",
+            "honeytoken_id": "htk-a-01",
         },
     )
     link_id = created.json()["id"]
