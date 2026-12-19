@@ -20,6 +20,61 @@ export type ConnectResult =
   | { status: 'auth_error'; hostLabel: string; tenantId: string; httpStatus: 401 | 403 }
   | { status: 'unreachable'; hostLabel: string; tenantId: string; staticHost: boolean };
 
+export type BuiltinDecoyPersona = 'legacy-staging-server' | 'corporate-file-drop' | 'full-decoy-stack';
+
+export interface GenerateBundlePayload {
+  persona: BuiltinDecoyPersona;
+  environment: string;
+  backend_url?: string;
+  include_rl_scopes?: boolean;
+}
+
+export interface BundleIngestTokenMeta {
+  id: string;
+  tenant_id: string;
+  token_prefix: string;
+  scopes: string[];
+  persona?: string | null;
+  status: string;
+  expires_at?: string | null;
+}
+
+export interface GenerateBundleData {
+  persona: string;
+  environment: string;
+  tenant_id: string;
+  bundle_id: string;
+  services: string[];
+  asset_ids: string[];
+  breadcrumb_link_id?: string | null;
+  ingest_token: BundleIngestTokenMeta;
+  cli_command: string;
+  docker_compose_filename: string;
+  docker_compose_yaml: string;
+  security_notes: string[];
+}
+
+export type GenerateBundleOutcome =
+  | { status: 'ok'; data: GenerateBundleData }
+  | { status: 'auth_error'; httpStatus: 401 | 403 }
+  | { status: 'aborted' }
+  | { status: 'error'; httpStatus: number | null; detail?: string };
+
+export interface ThreatIntelSnippetsData {
+  tenant_id: string;
+  feed_url_text: string;
+  feed_url_json: string;
+  feed_url_stix: string;
+  token_placeholder: string;
+  snippets: Record<string, string>;
+}
+
+export type ThreatIntelSnippetsOutcome =
+  | { status: 'ok'; data: ThreatIntelSnippetsData }
+  | { status: 'auth_error'; httpStatus: 401 | 403 }
+  | { status: 'aborted' }
+  | { status: 'error'; httpStatus: number | null };
+
 export interface LiveBridgeCallbacks {
   onStateChange?: (state: BridgeState) => void;
   onStats?: (stats: LiveStatsPayload) => void;
@@ -365,6 +420,123 @@ export class LiveBridge {
     return this.cfg.hostLabel;
   }
 
+  getApiBase(): string {
+    return this.cfg.apiBase;
+  }
+
+  async generateDeploymentBundle(
+    payload: GenerateBundlePayload,
+    signal?: AbortSignal,
+    tenantOverride?: string,
+  ): Promise<GenerateBundleOutcome> {
+    if (!this.cfg.shouldProbe) {
+      return { status: 'error', httpStatus: null, detail: 'Backend unreachable from static origin.' };
+    }
+    const headers = this.buildAuthHeaders();
+    headers['Content-Type'] = 'application/json';
+    const cleanTenant = (tenantOverride || '').trim().toLowerCase();
+    if (cleanTenant) {
+      headers['X-Tenant-ID'] = cleanTenant;
+    }
+
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) return { status: 'aborted' };
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+
+    try {
+      const res = await fetch(`${this.cfg.apiBase}/api/v1/deployments/generate-bundle`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (signal?.aborted) return { status: 'aborted' };
+      if (res.status === 401 || res.status === 403) {
+        return { status: 'auth_error', httpStatus: res.status };
+      }
+      if (!res.ok) {
+        let detail: string | undefined;
+        try {
+          if (isJsonResponse(res)) {
+            const errBody = (await res.json()) as Record<string, unknown>;
+            if (typeof errBody.detail === 'string') detail = errBody.detail;
+          }
+        } catch {
+          // Ignore malformed error body.
+        }
+        return { status: 'error', httpStatus: res.status, detail };
+      }
+      if (!isJsonResponse(res)) {
+        return { status: 'error', httpStatus: res.status };
+      }
+      const data: unknown = await res.json();
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return { status: 'error', httpStatus: res.status };
+      }
+      const rec = data as Record<string, unknown>;
+      if (typeof rec.cli_command !== 'string' || typeof rec.docker_compose_yaml !== 'string') {
+        return { status: 'error', httpStatus: res.status };
+      }
+      return { status: 'ok', data: rec as unknown as GenerateBundleData };
+    } catch {
+      if (signal?.aborted) return { status: 'aborted' };
+      return { status: 'error', httpStatus: null };
+    } finally {
+      window.clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  async fetchThreatIntelSnippets(signal?: AbortSignal): Promise<ThreatIntelSnippetsOutcome> {
+    if (!this.cfg.shouldProbe) {
+      return { status: 'error', httpStatus: null };
+    }
+    const headers = this.buildAuthHeaders();
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) return { status: 'aborted' };
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+
+    try {
+      const res = await fetch(`${this.cfg.apiBase}/api/v1/threat-intel/snippets`, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (signal?.aborted) return { status: 'aborted' };
+      if (res.status === 401 || res.status === 403) {
+        return { status: 'auth_error', httpStatus: res.status };
+      }
+      if (!res.ok || !isJsonResponse(res)) {
+        return { status: 'error', httpStatus: res.status };
+      }
+      const data: unknown = await res.json();
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return { status: 'error', httpStatus: res.status };
+      }
+      const rec = data as Record<string, unknown>;
+      if (!rec.snippets || typeof rec.snippets !== 'object' || Array.isArray(rec.snippets)) {
+        return { status: 'error', httpStatus: res.status };
+      }
+      return { status: 'ok', data: rec as unknown as ThreatIntelSnippetsData };
+    } catch {
+      if (signal?.aborted) return { status: 'aborted' };
+      return { status: 'error', httpStatus: null };
+    } finally {
+      window.clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
   subscribe(listener: (state: BridgeState) => void): () => void {
     this.listeners.add(listener);
     listener(this.getState());
@@ -606,6 +778,21 @@ export class LiveBridge {
     }
   }
 
+  private async verifyAdminApiKey(): Promise<401 | 403 | null> {
+    if (!safeSessionGet(SESSION_API_KEY_KEYS)) {
+      return null;
+    }
+    const res = await this.fetchJsonWithTimeout(
+      `${this.cfg.apiBase}/api/v1/threat-intel/snippets`,
+      STATS_TIMEOUT_MS,
+      this.buildAuthHeaders(),
+    );
+    if (!res.ok && res.reason === 'auth' && (res.status === 401 || res.status === 403)) {
+      return res.status;
+    }
+    return null;
+  }
+
   private async boot(): Promise<ConnectResult> {
     const runId = this.bootRunId;
     const healthy = await this.probeHealth();
@@ -651,6 +838,26 @@ export class LiveBridge {
         hostLabel: this.cfg.hostLabel,
         tenantId: this.cfg.tenantId,
         staticHost: false,
+      };
+    }
+
+    // /api/dashboard/stats may be unauthenticated in local dev; verify supplied X-API-Key against an admin route
+    const keyAuthErr = await this.verifyAdminApiKey();
+    if (this.stopped || this.manualDemo || runId !== this.bootRunId) {
+      return {
+        status: 'unreachable',
+        hostLabel: this.cfg.hostLabel,
+        tenantId: this.cfg.tenantId,
+        staticHost: false,
+      };
+    }
+    if (keyAuthErr) {
+      this.fallbackToDemo();
+      return {
+        status: 'auth_error',
+        hostLabel: this.cfg.hostLabel,
+        tenantId: this.cfg.tenantId,
+        httpStatus: keyAuthErr,
       };
     }
 

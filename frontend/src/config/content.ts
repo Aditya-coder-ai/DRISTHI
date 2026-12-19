@@ -70,10 +70,34 @@ export interface FooterColumn {
 }
 
 export interface DocsEndpoint {
-  method: 'GET' | 'POST' | 'WS';
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'WS';
   path: string;
   auth: string;
   purpose: string;
+}
+
+export interface DocsCategory {
+  id: 'core' | 'incidents' | 'rl' | 'containment';
+  label: string;
+  summary: string;
+  endpoints: DocsEndpoint[];
+}
+
+export interface AuthBoundaryRow {
+  role: string;
+  header: string;
+  scope: string;
+}
+
+export type DecoyPersonaId = 'legacy-staging-server' | 'corporate-file-drop' | 'full-decoy-stack' | 'custom';
+
+export interface PersonaPreset {
+  id: DecoyPersonaId;
+  label: string;
+  shortDesc: string;
+  services: Array<'ssh-honeypot' | 'ftp-honeypot' | 'web-honeypot' | 'db-honeypot'>;
+  recommendedTier: 'canary' | 'perimeter' | 'fabric' | 'enterprise';
+  badge?: string;
 }
 
 export const MEDIA_BASE = 'https://www.draftly.space/preset-sites/wingspan/media';
@@ -368,16 +392,74 @@ resp.raise_for_status()`,
   },
 
   docsReference: {
-    endpoints: [
-      { method: 'GET', path: '/api/health', auth: 'Public', purpose: 'Backend and database readiness' },
-      { method: 'POST', path: '/api/events', auth: 'X-API-Key', purpose: 'Batch ingest normalized SecurityEvents' },
-      { method: 'GET', path: '/api/events', auth: 'Public', purpose: 'Paginated, filterable attack telemetry' },
-      { method: 'GET', path: '/api/attackers', auth: 'Public', purpose: 'Correlated attacker profiles & risk scores' },
-      { method: 'GET', path: '/api/sessions', auth: 'Public', purpose: 'Cross-service sessions & MITRE chains' },
-      { method: 'GET', path: '/api/dashboard/stats', auth: 'Public', purpose: 'Counters, severity breakdown, top TTPs' },
-      { method: 'GET', path: '/api/dashboard/timeline', auth: 'Public', purpose: 'Time-bucketed event trend series' },
-      { method: 'WS', path: '/ws/events', auth: 'Public', purpose: 'Live WebSocket kill-chain event stream' },
-    ] satisfies DocsEndpoint[],
+    categories: [
+      {
+        id: 'core',
+        label: 'Core & Stream',
+        summary: 'Readiness checks, dashboard counters, live WebSocket stream, and write-only telemetry ingest.',
+        endpoints: [
+          { method: 'GET', path: '/api/health', auth: 'Public', purpose: 'Backend and database readiness' },
+          { method: 'GET', path: '/api/dashboard/stats', auth: 'X-API-Key / Tenant', purpose: 'Counters, severity breakdown, top TTPs' },
+          { method: 'WS', path: '/ws/events?tenant_id=<tenant>', auth: 'Tenant query', purpose: 'Live WebSocket kill-chain event stream' },
+          { method: 'POST', path: '/api/v1/events/ingest', auth: 'Ingest / Admin', purpose: 'Write-only normalized SecurityEvent ingestion' },
+        ],
+      },
+      {
+        id: 'incidents',
+        label: 'Incidents & Graph',
+        summary: 'Correlated incident timelines and cross-service breadcrumb lures with tenant isolation.',
+        endpoints: [
+          { method: 'GET', path: '/api/v1/incidents', auth: 'X-API-Key / Tenant', purpose: 'List tenant-scoped aggregated incidents' },
+          { method: 'GET', path: '/api/v1/incidents/{incident_id}', auth: 'X-API-Key / Tenant', purpose: 'Incident detail and chronological event timeline' },
+          { method: 'PATCH', path: '/api/v1/incidents/{incident_id}', auth: 'X-API-Key / Tenant', purpose: 'Update status (open, investigating, resolved, false_positive)' },
+          { method: 'GET', path: '/api/v1/breadcrumbs/graph', auth: 'X-API-Key / Tenant', purpose: 'Cross-service nodes and breadcrumb lure edges' },
+          { method: 'POST', path: '/api/v1/breadcrumbs', auth: 'X-API-Key / Tenant', purpose: 'Create breadcrumb link and bait artifact' },
+          { method: 'DELETE', path: '/api/v1/breadcrumbs/{link_id}', auth: 'X-API-Key / Tenant', purpose: 'Soft-revoke (or ?hard=true delete) breadcrumb' },
+        ],
+      },
+      {
+        id: 'rl',
+        label: 'Adaptive RL',
+        summary: 'MITRE-aware Disjoint LinUCB v2 policy control, decision audit log, and shadow feedback.',
+        endpoints: [
+          { method: 'GET', path: '/api/v1/rl/policy', auth: 'X-API-Key (Admin)', purpose: 'View active policy version, mode, and guardrails' },
+          { method: 'PATCH', path: '/api/v1/rl/policy', auth: 'X-API-Key (Admin)', purpose: 'Update mode (disabled, shadow, active) and guardrails' },
+          { method: 'GET', path: '/api/v1/rl/decisions', auth: 'X-API-Key (Admin)', purpose: 'List tenant RL decisions and ineligible_reasons' },
+          { method: 'POST', path: '/api/v1/rl/decide', auth: 'Ingest (rl:decide) / Admin', purpose: 'Request adaptive deception action for a session' },
+          { method: 'POST', path: '/api/v1/rl/feedback', auth: 'Ingest (rl:feedback) / Admin', purpose: 'Record step outcome reward transition' },
+        ],
+      },
+      {
+        id: 'containment',
+        label: 'EDL & Deploy',
+        summary: 'Live firewall/WAF blocklists, read-only feed tokens, ingest tokens, and 1-command persona bundles.',
+        endpoints: [
+          { method: 'GET', path: '/api/v1/threat-intel/blocklist?format=text|json|stix', auth: 'Feed / Admin', purpose: 'ETag-cached EDL text, JSON, or STIX 2.1 feed' },
+          { method: 'GET', path: '/api/v1/threat-intel/rules', auth: 'X-API-Key (Admin)', purpose: 'List tenant allowlist and manual block CIDR rules' },
+          { method: 'POST', path: '/api/v1/threat-intel/feed-tokens', auth: 'X-API-Key (Admin)', purpose: 'Mint read-only EDL/STIX feed token (shown once)' },
+          { method: 'GET', path: '/api/v1/threat-intel/snippets', auth: 'X-API-Key (Admin)', purpose: 'Get Palo Alto, Cloudflare, WAF & Nginx snippets' },
+          { method: 'POST', path: '/api/v1/deployments/generate-bundle', auth: 'X-API-Key (Admin)', purpose: 'Mint hardened persona Compose bundle + ingest token' },
+          { method: 'POST', path: '/api/v1/tokens/ingest', auth: 'X-API-Key (Admin)', purpose: 'Mint write-only ingest token (shown once)' },
+        ],
+      },
+    ] satisfies DocsCategory[],
+    authMatrix: [
+      {
+        role: 'Tenant Admin',
+        header: 'X-API-Key + X-Tenant-ID',
+        scope: 'Full dashboard, RL policy, breadcrumbs, and token management',
+      },
+      {
+        role: 'Write-Only Ingest',
+        header: 'X-Drishti-Ingest-Token',
+        scope: 'events:write, deploy:register, heartbeat:write, opt-in rl:decide/rl:feedback (403 on reads)',
+      },
+      {
+        role: 'Read-Only EDL Feed',
+        header: 'X-Drishti-Feed-Token / Bearer',
+        scope: 'Strictly GET /api/v1/threat-intel/blocklist only (403 elsewhere)',
+      },
+    ] satisfies AuthBoundaryRow[],
     ports: [
       { service: 'SSH (Cowrie + HoneyFS)', port: '2222' },
       { service: 'FTP (RFC 959 VFS)', port: '2121' },
@@ -386,6 +468,52 @@ resp.raise_for_status()`,
       { service: 'MySQL Decoy', port: '3306' },
       { service: 'Central FastAPI Backend', port: '8000' },
     ],
+    edlSnippet: [
+      '# DRISHTI EDL Blocklist -> Nginx deny sync (read-only Feed Token)',
+      '# Example confirmed indicators follow RFC 5737 (203.0.113.50, 198.51.100.10)',
+      'TMP=$(mktemp)',
+      "curl -sfS -H 'X-Drishti-Feed-Token: <DRISHTI_FEED_TOKEN>' \\",
+      "  'http://localhost:8000/api/v1/threat-intel/blocklist?format=text' \\",
+      '  | awk \'NF{print "deny " $0 ";"}\' > "$TMP"',
+      'mv "$TMP" /etc/nginx/conf.d/drishti_blocklist.conf',
+      'nginx -t && systemctl reload nginx',
+      '',
+      '# Cloudflare IP List (JSON feed):',
+      "# curl -sfS -H 'Authorization: Bearer <DRISHTI_FEED_TOKEN>' \\",
+      "#   'http://localhost:8000/api/v1/threat-intel/blocklist?format=json'",
+    ].join('\n'),
+    personas: [
+      {
+        id: 'legacy-staging-server',
+        label: 'legacy-staging-server',
+        shortDesc: 'SSH + PostgreSQL/MySQL with pre-seeded .env breadcrumb lure',
+        services: ['ssh-honeypot', 'db-honeypot'],
+        recommendedTier: 'fabric',
+        badge: 'Breadcrumb lure',
+      },
+      {
+        id: 'corporate-file-drop',
+        label: 'corporate-file-drop',
+        shortDesc: 'FTP file drop + Web Admin portal decoys',
+        services: ['ftp-honeypot', 'web-honeypot'],
+        recommendedTier: 'perimeter',
+      },
+      {
+        id: 'full-decoy-stack',
+        label: 'full-decoy-stack',
+        shortDesc: 'All 4 decoys (SSH, FTP, Web Admin, PG/MySQL)',
+        services: ['ssh-honeypot', 'ftp-honeypot', 'web-honeypot', 'db-honeypot'],
+        recommendedTier: 'enterprise',
+        badge: 'All 4',
+      },
+      {
+        id: 'custom',
+        label: 'custom',
+        shortDesc: 'Manual Docker Compose service selection (local command)',
+        services: ['ssh-honeypot', 'ftp-honeypot', 'web-honeypot', 'db-honeypot'],
+        recommendedTier: 'canary',
+      },
+    ] satisfies PersonaPreset[],
   },
 
   footer: {
