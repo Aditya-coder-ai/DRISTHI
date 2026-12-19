@@ -683,6 +683,13 @@ h2 em {
   font-variant-numeric: tabular-nums;
 }
 
+.live-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .live {
   display: inline-flex;
   align-items: center;
@@ -703,6 +710,47 @@ h2 em {
   color: var(--white);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+}
+
+.mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--ink-glass);
+  border: 1px solid var(--glass-border-soft);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cloud-muted);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mode-pill .mode-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cloud-faint);
+  flex: none;
+}
+
+.mode-pill.is-live {
+  color: var(--white);
+  border-color: color-mix(in srgb, var(--yellow) 45%, transparent);
+}
+
+.mode-pill.is-live .mode-dot {
+  background: var(--yellow);
+  box-shadow: 0 0 0 0 var(--yellow-glow);
+  animation: pulse 2s infinite;
 }
 
 /* Code cards */
@@ -2163,6 +2211,54 @@ h2 em {
   color: var(--muted);
 }
 
+.m-note-light {
+  color: var(--cloud-dim);
+}
+
+.m-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 7px 12px;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--line-strong);
+  background: var(--white);
+  color: var(--muted);
+}
+
+.m-status code {
+  font-size: 0.7rem;
+}
+
+.m-status-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted-faint);
+  flex: none;
+}
+
+.m-status-live {
+  background: var(--ink);
+  color: var(--cloud);
+  border-color: var(--ink);
+}
+
+.m-status-live .m-status-dot {
+  background: var(--yellow);
+  box-shadow: 0 0 0 0 var(--yellow-glow);
+  animation: pulse 2s infinite;
+}
+
+.m-check-core {
+  margin-top: 8px;
+}
+
 .m-form {
   display: grid;
   gap: 14px;
@@ -2520,6 +2616,18 @@ h2 em {
 }
 
 @media (max-width: 400px) {
+  .live {
+    font-size: 0.68rem;
+    padding: 8px 13px;
+    gap: 8px;
+    max-width: 100%;
+  }
+
+  .mode-pill {
+    font-size: 0.6rem;
+    padding: 6px 10px;
+  }
+
   .viz-log li {
     grid-template-columns: 68px 54px minmax(0, 1fr);
     font-size: 0.57rem;

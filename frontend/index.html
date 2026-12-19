@@ -120,10 +120,23 @@
 
         <aside class="hero-aside" data-intro="proof" aria-label="Live deployment telemetry and quickstart snippet">
           <dl class="telemetry" aria-hidden="true" data-telemetry></dl>
-          <div class="live">
-            <i class="dot" aria-hidden="true"></i>
-            <b data-live>0</b>
-            <span data-hero-live></span>
+          <div class="live-row">
+            <div class="live">
+              <i class="dot" aria-hidden="true"></i>
+              <b data-live>0</b>
+              <span data-hero-live></span>
+            </div>
+            <span
+              class="mode-pill is-demo"
+              role="status"
+              aria-live="polite"
+              aria-label="Showing simulated demo telemetry"
+              title="Showing simulated demo telemetry"
+              data-mode-pill
+            >
+              <i class="mode-dot" aria-hidden="true"></i>
+              <span data-mode-label>DEMO MODE</span>
+            </span>
           </div>
           <div class="code" data-code="hero"></div>
         </aside>

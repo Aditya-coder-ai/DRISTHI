@@ -1,4 +1,5 @@
 import { SITE, type PillarItem } from '../config/content';
+import type { BridgeState } from '../lib/liveBridge';
 import { escHtml, mdInline, qs, renderEyeGlyph } from '../utils/dom';
 import type { ModalKind } from './modals';
 
@@ -198,6 +199,23 @@ export function renderPageContent() {
       )
       .join(''),
   );
+}
+
+export function updateModeStatus(state: BridgeState) {
+  const pill = qs<HTMLElement>('[data-mode-pill]');
+  const label = qs<HTMLElement>('[data-mode-label]');
+  if (!pill || !label) return;
+
+  const isLive = state.mode === 'live';
+  pill.classList.toggle('is-live', isLive);
+  pill.classList.toggle('is-demo', !isLive);
+  const text = isLive ? `LIVE · ${state.hostLabel}` : 'DEMO MODE';
+  const desc = isLive
+    ? `Connected to DRISHTI backend at ${state.hostLabel} (tenant ${state.tenantId})`
+    : 'Showing simulated demo telemetry';
+  label.textContent = text;
+  pill.setAttribute('aria-label', desc);
+  pill.setAttribute('title', desc);
 }
 
 export function initMobileMenu() {

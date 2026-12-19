@@ -43,6 +43,8 @@ const srcFiles = [
   'src/styles/tokens.css',
   'src/styles/main.css',
   'src/main.ts',
+  'src/vite-env.d.ts',
+  'src/lib/liveBridge.ts',
   'src/config/content.ts',
   'src/utils/dom.ts',
   'src/components/codeCard.ts',
@@ -102,6 +104,15 @@ check(leftoverCount === 0, 'Zero leftover "wingspan" strings in HTML/CSS/TS outs
 const mediaFiles = ['pixel-bird.mp4', 'binary-swallow.mp4', 'pixel-bird-b.mp4'];
 for (const file of mediaFiles) {
   check(contentTs.includes(file), `Hosted media referenced: ${file}`);
+}
+
+// 4b. Snippet & Compose contract hygiene
+check(!contentTs.includes('--alert-email'), 'Docker quickstart snippet omits unsupported --alert-email flag');
+check(!contentTs.includes('"notify":'), 'Ingestion snippets omit unverified "notify" field');
+check(!contentTs.includes('"mitre":'), 'Ingestion snippets omit unverified "mitre" field');
+const modalsTs = fs.readFileSync(path.join(root, 'src/components/modals.ts'), 'utf8');
+for (const svc of ['ssh-honeypot', 'ftp-honeypot', 'web-honeypot', 'db-honeypot', 'central-backend', 'collector-daemon']) {
+  check(modalsTs.includes(svc), `Deploy modal uses real Compose service name: ${svc}`);
 }
 
 // 5. Dist output verification

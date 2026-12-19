@@ -4,7 +4,9 @@ import type { CodeCardHandle } from './codeCard';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-export function initQuickstartForm(codeCard: CodeCardHandle) {
+export function initQuickstartForm(codeCards: CodeCardHandle | CodeCardHandle[]) {
+  const cards = Array.isArray(codeCards) ? codeCards : [codeCards];
+  const syncEmail = (val: string) => cards.forEach((card) => card.setVar('email', val));
   const form = qs<HTMLFormElement>('.send-form');
   const input = qs<HTMLInputElement>('#alert-email');
   const errEl = qs<HTMLElement>('[data-err]');
@@ -27,11 +29,11 @@ export function initQuickstartForm(codeCard: CodeCardHandle) {
   input.addEventListener('input', () => {
     const val = input.value.trim();
     if (EMAIL_RE.test(val)) {
-      codeCard.setVar('email', val);
+      syncEmail(val);
       errEl.textContent = '';
       input.removeAttribute('aria-invalid');
     } else {
-      codeCard.setVar('email', '');
+      syncEmail('');
     }
   });
 
@@ -111,7 +113,7 @@ export function initQuickstartForm(codeCard: CodeCardHandle) {
 
     errEl.textContent = '';
     input.removeAttribute('aria-invalid');
-    codeCard.setVar('email', email);
+    syncEmail(email);
 
     // Brief realistic loading state before showing the simulated kill-chain timeline
     const originalHtml = submitBtn.innerHTML;

@@ -299,50 +299,59 @@ export const SITE = {
       {
         id: 'docker',
         label: 'Docker',
-        code: `# Boot SSH, FTP, Web, DB decoys + collector
+        code: `# Boot backend, collector, and all 4 decoy services
 docker compose up -d --build
 
 # Check collector queue and decoy health
 python collector/daemon.py health
 
-# Replay a multi-stage kill-chain (isolated lab)
-python scripts/simulate_full_killchain.py \\
-  --alert-email "{{email}}"`,
+# Replay a multi-stage kill-chain (isolated lab; preview: {{email}})
+python scripts/simulate_full_killchain.py`,
       },
       {
         id: 'curl',
         label: 'cURL',
-        code: `curl -X POST http://localhost:8000/api/events \\
-  -H "X-API-Key: $DRISHTI_API_KEY" \\
+        code: `# Ingest batch event (simulation recipient: {{email}})
+# Scoped write-only alternative: POST /api/v1/events/ingest
+# with header X-Drishti-Ingest-Token: <YOUR_INGEST_TOKEN>
+curl -X POST http://localhost:8000/api/events \\
+  -H "X-API-Key: <YOUR_API_KEY>" \\
   -H "Content-Type: application/json" \\
-  -d '{
+  -d '[{
+    "tenant_id": "tenant-apex-001",
+    "source_ip": "203.0.113.50",
     "source_service": "ssh",
-    "asset_id": "ssh-decoy-01",
-    "event_type": "canary_read",
-    "severity": "high",
-    "password_length": 14,
-    "mitre": ["T1552.001"],
-    "notify": "{{email}}"
-  }'`,
+    "asset_id": "ssh-001",
+    "event_type": "canary_triggered",
+    "severity": "critical",
+    "status": "attempt",
+    "timestamp": "2026-12-19T12:00:00Z",
+    "metadata": { "password_length": 14, "path": "/home/admin/.env" }
+  }]'`,
       },
       {
         id: 'python',
         label: 'Python',
-        code: `import os
+        code: `# Ingest batch event (simulation recipient: {{email}})
+import os
 import httpx
 
-headers = {"X-API-Key": os.environ["DRISHTI_API_KEY"]}
-event = {
+headers = {"X-API-Key": os.environ.get("DRISHTI_API_KEY", "<YOUR_API_KEY>")}
+events = [{
+    "tenant_id": "tenant-apex-001",
+    "source_ip": "203.0.113.50",
     "source_service": "database",
-    "asset_id": "pg-decoy-02",
+    "asset_id": "db-001",
     "event_type": "credential_reuse",
     "severity": "critical",
-    "notify": "{{email}}",
-}
+    "status": "attempt",
+    "timestamp": "2026-12-19T12:00:00Z",
+    "metadata": {"honeytoken_id": "demo-canary-01"},
+}]
 resp = httpx.post(
     "http://localhost:8000/api/events",
     headers=headers,
-    json=[event],
+    json=events,
 )
 resp.raise_for_status()`,
       },
