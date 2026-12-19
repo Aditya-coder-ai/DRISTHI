@@ -1,7 +1,7 @@
 """WebSocket Connection Manager for Real-Time Threat Telemetry Streaming."""
 
 import asyncio
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from fastapi import WebSocket
 from backend.app.core.logging import logger
 
@@ -11,25 +11,40 @@ class WebSocketManager:
 
     def __init__(self):
         self.active_connections: List[WebSocket] = []
+        self._connection_tenants: Dict[WebSocket, Optional[str]] = {}
         self._lock = asyncio.Lock()
 
-    async def connect(self, websocket: WebSocket) -> None:
+    async def connect(self, websocket: WebSocket, tenant_id: Optional[str] = None) -> None:
         await websocket.accept()
+        clean_tenant = tenant_id.strip() if isinstance(tenant_id, str) and tenant_id.strip() else None
         async with self._lock:
             self.active_connections.append(websocket)
+            self._connection_tenants[websocket] = clean_tenant
         logger.info("WebSocket client connected. Active connections: %d", len(self.active_connections))
 
     async def disconnect(self, websocket: WebSocket) -> None:
         async with self._lock:
             if websocket in self.active_connections:
                 self.active_connections.remove(websocket)
+            self._connection_tenants.pop(websocket, None)
         logger.info("WebSocket client disconnected. Active connections: %d", len(self.active_connections))
 
     async def broadcast(self, message: Dict[str, Any]) -> None:
-        """Broadcasts JSON payload to all active clients, removing dead sockets."""
+        """Broadcasts JSON payload to matching active clients, removing dead sockets."""
+        msg_tenant: Optional[str] = None
+        if isinstance(message, dict):
+            raw_t = message.get("tenant_id")
+            if not raw_t and isinstance(message.get("data"), dict):
+                raw_t = message["data"].get("tenant_id")
+            if isinstance(raw_t, str) and raw_t.strip():
+                msg_tenant = raw_t.strip()
+
         async with self._lock:
             dead_connections = []
             for connection in self.active_connections:
+                conn_tenant = self._connection_tenants.get(connection)
+                if conn_tenant is not None and msg_tenant is not None and conn_tenant != msg_tenant:
+                    continue
                 try:
                     await connection.send_json(message)
                 except Exception as exc:
@@ -39,6 +54,7 @@ class WebSocketManager:
             for dead in dead_connections:
                 if dead in self.active_connections:
                     self.active_connections.remove(dead)
+                self._connection_tenants.pop(dead, None)
 
     def broadcast_sync(self, message: Dict[str, Any]) -> None:
         """Helper to schedule broadcast from synchronous request contexts."""

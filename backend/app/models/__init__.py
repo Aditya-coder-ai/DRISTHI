@@ -12,6 +12,7 @@ from backend.app.models.event import AttackEvent
 from backend.app.models.session import AttackerSession
 from backend.app.models.attacker import AttackerProfile
 from backend.app.models.mitre import MitreMapping
+from backend.app.models.rl import RLTenantPolicy, RLDecisionLog, RLExperienceLog
 
 __all__ = [
     "Base",
@@ -29,5 +30,8 @@ __all__ = [
     "AttackerSession",
     "AttackerProfile",
     "MitreMapping",
+    "RLTenantPolicy",
+    "RLDecisionLog",
+    "RLExperienceLog",
 ]
 

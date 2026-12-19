@@ -91,6 +91,13 @@ class BackendSettings(BaseSettings):
     BRUTE_FORCE_FAILURE_THRESHOLD: int = int(os.getenv("BRUTE_FORCE_FAILURE_THRESHOLD", "3"))
     DEFAULT_WEBHOOK_ALERT_THRESHOLD: str = os.getenv("DEFAULT_WEBHOOK_ALERT_THRESHOLD", "HIGH").upper()
 
+    # Phase 3 RL Adaptive Deception Engine Settings
+    RL_DEFAULT_EXECUTION_MODE: str = os.getenv("RL_DEFAULT_EXECUTION_MODE", "shadow").lower()
+    RL_DEFAULT_ARTIFACT_PATH: str = os.getenv(
+        "RL_DEFAULT_ARTIFACT_PATH",
+        str(PROJECT_ROOT / "rl_engine" / "artifacts" / "linucb_v1.json"),
+    )
+
 
 
 settings = BackendSettings()

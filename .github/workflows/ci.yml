@@ -42,7 +42,7 @@ jobs:
           pip install ruff
 
       - name: Run Python syntax and undefined-name checks (Ruff)
-        run: ruff check --select E9,F63,F7,F82 backend/ collector/ services/ shared/
+        run: ruff check --select E9,F63,F7,F82 backend/ collector/ rl_engine/ scripts/train_rl_policy.py services/ shared/
 
       - name: Verify FastAPI application import and OpenAPI schema generation
         env:

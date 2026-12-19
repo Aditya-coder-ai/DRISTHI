@@ -25,6 +25,7 @@ from backend.app.api.routes import (
     breadcrumbs,
     incidents,
     ingest_tokens,
+    rl,
 )
 from backend.app.core.config import settings
 from backend.app.core.exceptions import DrishtiException
@@ -103,6 +104,7 @@ app.include_router(webhooks.router, prefix=settings.API_V1_PREFIX, tags=["Webhoo
 app.include_router(breadcrumbs.router, prefix="/api/v1", tags=["Breadcrumb Graph"])
 app.include_router(incidents.router, prefix="/api/v1", tags=["Incidents"])
 app.include_router(ingest_tokens.router, prefix="/api/v1", tags=["Ingest Tokens & Bundles"])
+app.include_router(rl.router, prefix="/api/v1", tags=["RL Adaptive Deception"])
 app.include_router(websocket.router, tags=["WebSockets"])
 
 

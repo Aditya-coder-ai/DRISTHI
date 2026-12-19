@@ -1,0 +1,129 @@
+{
+  "policy_version": "linucb-v1",
+  "algorithm": "Disjoint LinUCB",
+  "trained_at": "2026-12-19T07:04:22.067348+00:00",
+  "seed": 42,
+  "eval_seed": 100042,
+  "train_episodes": 1500,
+  "eval_episodes": 300,
+  "hyperparameters": {
+    "alpha": 4.0,
+    "lambda_reg": 1.0
+  },
+  "total_updates": 8735,
+  "action_counts": [
+    2087,
+    1134,
+    232,
+    2397,
+    1079,
+    1806
+  ],
+  "benchmarks": {
+    "random": {
+      "policy_type": "random",
+      "policy_version": "random-v1",
+      "episodes": 300,
+      "mean_episode_reward": 11.0325,
+      "std_episode_reward": 17.4089,
+      "avg_human_dwell_sec": 179.44,
+      "avg_unique_ttps": 3.413,
+      "premature_disconnect_rate": 0.4333,
+      "honeytoken_capture_rate": 0.39,
+      "pivot_capture_rate": 0.25,
+      "per_persona": {
+        "AutomatedBot": {
+          "episodes": 103,
+          "mean_reward": -4.6019,
+          "mean_dwell_sec": 16.24,
+          "mean_unique_ttps": 0.456,
+          "premature_disconnect_rate": 0.3107
+        },
+        "OpportunisticHuman": {
+          "episodes": 125,
+          "mean_reward": 27.2512,
+          "mean_dwell_sec": 216.9,
+          "mean_unique_ttps": 6.232,
+          "premature_disconnect_rate": 0.256
+        },
+        "CautiousAPT": {
+          "episodes": 72,
+          "mean_reward": 5.2411,
+          "mean_dwell_sec": 114.42,
+          "mean_unique_ttps": 2.75,
+          "premature_disconnect_rate": 0.9167
+        }
+      }
+    },
+    "rule_baseline": {
+      "policy_type": "rule_baseline",
+      "policy_version": "rule-baseline-v1",
+      "episodes": 300,
+      "mean_episode_reward": 10.373,
+      "std_episode_reward": 16.6962,
+      "avg_human_dwell_sec": 151.74,
+      "avg_unique_ttps": 2.98,
+      "premature_disconnect_rate": 0.4067,
+      "honeytoken_capture_rate": 0.38,
+      "pivot_capture_rate": 0.2767,
+      "per_persona": {
+        "AutomatedBot": {
+          "episodes": 103,
+          "mean_reward": -1.5777,
+          "mean_dwell_sec": 17.45,
+          "mean_unique_ttps": 0.485,
+          "premature_disconnect_rate": 0.3495
+        },
+        "OpportunisticHuman": {
+          "episodes": 125,
+          "mean_reward": 29.0064,
+          "mean_dwell_sec": 211.28,
+          "mean_unique_ttps": 6.176,
+          "premature_disconnect_rate": 0.112
+        },
+        "CautiousAPT": {
+          "episodes": 72,
+          "mean_reward": -4.8804,
+          "mean_dwell_sec": 48.38,
+          "mean_unique_ttps": 1.0,
+          "premature_disconnect_rate": 1.0
+        }
+      }
+    },
+    "linucb": {
+      "policy_type": "linucb",
+      "policy_version": "linucb-v1",
+      "episodes": 300,
+      "mean_episode_reward": 21.8278,
+      "std_episode_reward": 19.12,
+      "avg_human_dwell_sec": 246.25,
+      "avg_unique_ttps": 5.06,
+      "premature_disconnect_rate": 0.12,
+      "honeytoken_capture_rate": 0.5867,
+      "pivot_capture_rate": 0.45,
+      "per_persona": {
+        "AutomatedBot": {
+          "episodes": 103,
+          "mean_reward": -0.335,
+          "mean_dwell_sec": 16.7,
+          "mean_unique_ttps": 0.515,
+          "premature_disconnect_rate": 0.0291
+        },
+        "OpportunisticHuman": {
+          "episodes": 125,
+          "mean_reward": 36.762,
+          "mean_dwell_sec": 247.11,
+          "mean_unique_ttps": 8.04,
+          "premature_disconnect_rate": 0.024
+        },
+        "CautiousAPT": {
+          "episodes": 72,
+          "mean_reward": 27.6055,
+          "mean_dwell_sec": 244.76,
+          "mean_unique_ttps": 6.389,
+          "premature_disconnect_rate": 0.4167
+        }
+      }
+    }
+  }
+}

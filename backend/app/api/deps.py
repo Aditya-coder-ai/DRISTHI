@@ -11,6 +11,7 @@ from backend.app.services.attacker_service import AttackerService
 from backend.app.services.breadcrumb_service import BreadcrumbService
 from backend.app.services.honeytoken_service import HoneytokenService
 from backend.app.services.ingestion_service import IngestionService
+from backend.app.services.rl_service import RLService
 from backend.app.services.session_service import SessionService
 from backend.app.services.tenant_data_access import TenantDataAccess
 from backend.app.services.tenant_service import TenantService
@@ -90,4 +91,11 @@ def get_breadcrumb_service(
     tenant_id: str = Depends(get_current_tenant),
 ) -> BreadcrumbService:
     return BreadcrumbService(db, tenant_id=tenant_id)
+
+
+def get_rl_service(
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_current_tenant),
+) -> RLService:
+    return RLService(db, tenant_id=tenant_id)
 

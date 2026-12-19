@@ -149,6 +149,14 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             ingest_tok_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ingest_tokens'")).scalar()
             assert ingest_tok_count == 1
 
+            # Verify Phase 3 RL tables from 0011 migration
+            rl_pol_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_tenant_policies'")).scalar()
+            assert rl_pol_count == 1
+            rl_dec_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_decision_logs'")).scalar()
+            assert rl_dec_count == 1
+            rl_exp_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_experience_logs'")).scalar()
+            assert rl_exp_count == 1
+
         # 4. Downgrade back to 0001_initial_schema to verify clean reversal
         command.downgrade(alembic_cfg, "0001_initial_schema")
 
@@ -174,6 +182,12 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             assert agg_incidents_dropped == 0
             ingest_tok_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ingest_tokens'")).scalar()
             assert ingest_tok_dropped == 0
+            rl_pol_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_tenant_policies'")).scalar()
+            assert rl_pol_dropped == 0
+            rl_dec_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_decision_logs'")).scalar()
+            assert rl_dec_dropped == 0
+            rl_exp_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_experience_logs'")).scalar()
+            assert rl_exp_dropped == 0
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
