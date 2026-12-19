@@ -157,6 +157,14 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             rl_exp_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_experience_logs'")).scalar()
             assert rl_exp_count == 1
 
+            # Verify Threat Intel Blocklist tables from 0012 migration
+            ti_cfg_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='threat_feed_configs'")).scalar()
+            assert ti_cfg_count == 1
+            ti_rules_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='blocklist_rules'")).scalar()
+            assert ti_rules_count == 1
+            ti_tok_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='threat_feed_tokens'")).scalar()
+            assert ti_tok_count == 1
+
         # 4. Downgrade back to 0001_initial_schema to verify clean reversal
         command.downgrade(alembic_cfg, "0001_initial_schema")
 
@@ -188,6 +196,12 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             assert rl_dec_dropped == 0
             rl_exp_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_experience_logs'")).scalar()
             assert rl_exp_dropped == 0
+            ti_cfg_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='threat_feed_configs'")).scalar()
+            assert ti_cfg_dropped == 0
+            ti_rules_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='blocklist_rules'")).scalar()
+            assert ti_rules_dropped == 0
+            ti_tok_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='threat_feed_tokens'")).scalar()
+            assert ti_tok_dropped == 0
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

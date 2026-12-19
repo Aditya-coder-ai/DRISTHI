@@ -13,6 +13,7 @@ from backend.app.models.session import AttackerSession
 from backend.app.models.attacker import AttackerProfile
 from backend.app.models.mitre import MitreMapping
 from backend.app.models.rl import RLTenantPolicy, RLDecisionLog, RLExperienceLog
+from backend.app.models.threat_intel import ThreatFeedConfig, BlocklistRule, ThreatFeedToken
 
 __all__ = [
     "Base",
@@ -33,5 +34,8 @@ __all__ = [
     "RLTenantPolicy",
     "RLDecisionLog",
     "RLExperienceLog",
+    "ThreatFeedConfig",
+    "BlocklistRule",
+    "ThreatFeedToken",
 ]
 

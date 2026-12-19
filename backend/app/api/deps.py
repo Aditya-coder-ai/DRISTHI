@@ -8,6 +8,7 @@ from backend.app.database.connection import get_db
 from backend.app.services.analytics_service import AnalyticsService
 from backend.app.services.asset_service import AssetService
 from backend.app.services.attacker_service import AttackerService
+from backend.app.services.blocklist_service import BlocklistService
 from backend.app.services.breadcrumb_service import BreadcrumbService
 from backend.app.services.honeytoken_service import HoneytokenService
 from backend.app.services.ingestion_service import IngestionService
@@ -22,7 +23,7 @@ def get_current_tenant(
     x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
     tenant_id: Optional[str] = Query(None),
 ) -> str:
-    """Extracts tenant context from IngestToken (if present), X-Tenant-ID header, query parameter, or default tenant."""
+    """Extracts tenant context from IngestToken/FeedToken (if present), X-Tenant-ID header, query parameter, or default tenant."""
     ingest_ctx = getattr(request.state, "ingest_token", None)
     if ingest_ctx:
         token_tenant = ingest_ctx["tenant_id"]
@@ -35,6 +36,21 @@ def get_current_tenant(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Ingest token cannot act on behalf of a different tenant",
+            )
+        return token_tenant
+
+    feed_ctx = getattr(request.state, "feed_token", None)
+    if feed_ctx:
+        token_tenant = feed_ctx["tenant_id"]
+        if x_tenant_id and x_tenant_id.strip() and x_tenant_id.strip() != token_tenant:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Feed token cannot act on behalf of a different tenant",
+            )
+        if tenant_id and tenant_id.strip() and tenant_id.strip() != token_tenant:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Feed token cannot act on behalf of a different tenant",
             )
         return token_tenant
 
@@ -98,4 +114,11 @@ def get_rl_service(
     tenant_id: str = Depends(get_current_tenant),
 ) -> RLService:
     return RLService(db, tenant_id=tenant_id)
+
+
+def get_blocklist_service(
+    db: Session = Depends(get_db),
+    tenant_id: str = Depends(get_current_tenant),
+) -> BlocklistService:
+    return BlocklistService(db, tenant_id=tenant_id)
 
