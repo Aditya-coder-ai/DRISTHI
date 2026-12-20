@@ -26,9 +26,18 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def get_migration_url() -> str:
+    """Resolve Alembic target URL: explicit config override -> DATABASE_URL env -> settings."""
+    configured = (config.get_main_option("sqlalchemy.url") or "").strip()
+    if configured:
+        return configured
+    env_url = (os.environ.get("DATABASE_URL") or "").strip()
+    return env_url or settings.DATABASE_URL
+
+
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode."""
-    url = config.get_main_option("sqlalchemy.url") or settings.DATABASE_URL
+    url = get_migration_url()
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -43,7 +52,7 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode."""
     configuration = config.get_section(config.config_ini_section) or {}
-    db_url = config.get_main_option("sqlalchemy.url") or settings.DATABASE_URL
+    db_url = get_migration_url()
     configuration["sqlalchemy.url"] = db_url
 
     connect_args = {}

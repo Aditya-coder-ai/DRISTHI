@@ -2,25 +2,69 @@
 
 from datetime import datetime, timezone
 import os
-from datetime import datetime, timezone
+
 os.environ.setdefault("DISABLE_SQLALCHEMY_CEXT", "1")
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from backend.app.core.config import settings
 from backend.app.database.base import Base
 from backend.app.database.connection import get_db
 from backend.app.main import app
-import backend.app.models  # ensure models registered
+import backend.app.models  # ensure all models are registered
+
+
+def _get_test_database_url() -> str:
+    return (os.environ.get("TEST_DATABASE_URL") or "").strip()
+
+
+def _is_postgres_url(url: str) -> bool:
+    return url.startswith("postgresql") or url.startswith("postgres://")
+
+
+@pytest.fixture(scope="session")
+def pg_engine():
+    """Session-scoped PostgreSQL engine when TEST_DATABASE_URL points to PostgreSQL."""
+    db_url = _get_test_database_url()
+    if not _is_postgres_url(db_url):
+        yield None
+        return
+
+    engine = create_engine(db_url, pool_pre_ping=True)
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    try:
+        yield engine
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
 
 
 @pytest.fixture(scope="function")
-def test_db():
-    """Provides an isolated in-memory SQLite database session for each test."""
+def test_db(pg_engine):
+    """Provides an isolated database session per test.
+
+    Uses PostgreSQL (with fast TRUNCATE isolation) when TEST_DATABASE_URL is set,
+    otherwise falls back to an isolated in-memory SQLite database.
+    """
+    if pg_engine is not None:
+        TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=pg_engine)
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.rollback()
+            db.close()
+            preparer = pg_engine.dialect.identifier_preparer
+            table_names = [preparer.quote(t.name) for t in reversed(Base.metadata.sorted_tables)]
+            if table_names:
+                with pg_engine.begin() as conn:
+                    conn.execute(text(f"TRUNCATE TABLE {', '.join(table_names)} RESTART IDENTITY CASCADE"))
+        return
+
     engine = create_engine(
         "sqlite:///:memory:",
         connect_args={"check_same_thread": False},
@@ -34,11 +78,12 @@ def test_db():
     finally:
         db.close()
         Base.metadata.drop_all(bind=engine)
+        engine.dispose()
 
 
 @pytest.fixture(scope="function")
 def client(test_db):
-    """Provides a FastAPI TestClient bound to the isolated in-memory test database."""
+    """Provides a FastAPI TestClient bound to the isolated test database."""
     def override_get_db():
         try:
             yield test_db
@@ -110,4 +155,3 @@ def sample_canary_event():
             "target_asset": "db-001",
         },
     }
-
