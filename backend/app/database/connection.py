@@ -54,10 +54,15 @@ def init_db() -> None:
     import backend.app.models.honeytoken
     import backend.app.models.integration
     import backend.app.models.webhook_delivery
+    import backend.app.models.breadcrumb
+    import backend.app.models.incident
+    import backend.app.models.ingest_token
     import backend.app.models.event
     import backend.app.models.session
     import backend.app.models.attacker
     import backend.app.models.mitre
+    import backend.app.models.rl
+    import backend.app.models.threat_intel
 
     Base.metadata.create_all(bind=engine)
     logger.info("Database schema initialized successfully.")

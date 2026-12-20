@@ -2,7 +2,7 @@
 
 > **Verification Timestamp:** 2026-11-14T18:45:00+05:30  
 > **Environment:** Windows 11 / Python 3.12.13 / FastAPI 0.115.14 / SQLAlchemy 2.0.41 / pytest 9.2.0  
-> **Repository:** `https://github.com/Aditya-coder-ai/DRISTHI.git` (branch `master`)  
+> **Repository:** `https://github.com/Aditya-coder-ai/DRISTHI.git` (branch `main`)  
 > **Role:** Person 2 — Central Backend, Database, Security & Telemetry Engineer  
 
 ---

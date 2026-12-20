@@ -10,6 +10,7 @@ from backend.app.models.event import AttackEvent
 from backend.app.models.session import AttackerSession
 from backend.app.models.attacker import AttackerProfile
 from backend.app.services.tenant_data_access import TenantDataAccess
+from backend.tests.conftest import ensure_tenant
 
 
 def test_tenant_creation_and_identification(client):
@@ -66,6 +67,8 @@ def test_tenant_scoped_data_retrieval(client):
     }
     res_a = client.post("/api/events", json=alpha_event)
     assert res_a.status_code == 201
+    assert res_a.json()["persisted"] == 1
+    assert res_a.json()["errors"] == []
 
     # Ingest event for Tenant Beta (same source IP to verify IP sharing without profile cross-talk)
     beta_event = {
@@ -83,6 +86,8 @@ def test_tenant_scoped_data_retrieval(client):
     }
     res_b = client.post("/api/events", json=beta_event)
     assert res_b.status_code == 201
+    assert res_b.json()["persisted"] == 1
+    assert res_b.json()["errors"] == []
 
     # 1. Query events as Tenant Alpha
     res_alpha_events = client.get("/api/events", headers={"X-Tenant-ID": "tenant-alpha"})
@@ -183,6 +188,27 @@ def test_cross_tenant_access_rejection(client):
 
 def test_data_access_layer_enforcement(test_db: Session):
     """Directly test the TenantDataAccess enforcement layer in Python."""
+    now = datetime.now(timezone.utc)
+    ensure_tenant(test_db, "tenant-x", name="Tenant X")
+    ensure_tenant(test_db, "tenant-y", name="Tenant Y")
+
+    sess_x = AttackerSession(
+        session_id="sess-x-1",
+        tenant_id="tenant-x",
+        source_ip="192.168.1.10",
+        first_seen=now,
+        last_seen=now,
+    )
+    sess_y = AttackerSession(
+        session_id="sess-y-1",
+        tenant_id="tenant-y",
+        source_ip="192.168.1.20",
+        first_seen=now,
+        last_seen=now,
+    )
+    test_db.add_all([sess_x, sess_y])
+    test_db.flush()
+
     # Seed events for two tenants
     evt_x = AttackEvent(
         event_id="evt-x-1",
@@ -194,7 +220,7 @@ def test_data_access_layer_enforcement(test_db: Session):
         asset_id="ssh-001",
         event_type="auth_failure",
         severity="low",
-        timestamp=datetime.now(timezone.utc),
+        timestamp=now,
     )
     evt_y = AttackEvent(
         event_id="evt-y-1",
@@ -206,7 +232,7 @@ def test_data_access_layer_enforcement(test_db: Session):
         asset_id="ssh-002",
         event_type="auth_failure",
         severity="low",
-        timestamp=datetime.now(timezone.utc),
+        timestamp=now,
     )
     test_db.add_all([evt_x, evt_y])
     test_db.commit()
@@ -237,9 +263,15 @@ def test_data_access_layer_enforcement(test_db: Session):
 
 def test_dashboard_analytics_tenant_scoping(client):
     """Test that dashboard statistics and activity metrics are strictly isolated by tenant."""
+    # Ensure parent tenants exist before ingesting events
+    res_t1 = client.post("/api/tenants", json={"tenant_id": "tenant-dash-1", "name": "Dash Corp 1"})
+    assert res_t1.status_code == 201
+    res_t2 = client.post("/api/tenants", json={"tenant_id": "tenant-dash-2", "name": "Dash Corp 2"})
+    assert res_t2.status_code == 201
+
     # Seed events under tenant-dash-1 and tenant-dash-2
     for i in range(3):
-        client.post("/api/events", json={
+        res_ev = client.post("/api/events", json={
             "event_id": f"evt-dash1-{i}",
             "tenant_id": "tenant-dash-1",
             "asset_id": "ssh-dash-1",
@@ -251,8 +283,9 @@ def test_dashboard_analytics_tenant_scoping(client):
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "status": "executed",
         })
+        assert res_ev.status_code == 201
 
-    client.post("/api/events", json={
+    res_ev2 = client.post("/api/events", json={
         "event_id": "evt-dash2-single",
         "tenant_id": "tenant-dash-2",
         "asset_id": "ftp-dash-2",
@@ -264,6 +297,7 @@ def test_dashboard_analytics_tenant_scoping(client):
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "status": "failed",
     })
+    assert res_ev2.status_code == 201
 
     # Stats for tenant-dash-1: 3 events
     res1 = client.get("/api/dashboard/stats", headers={"X-Tenant-ID": "tenant-dash-1"})

@@ -19,8 +19,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy platform source
 COPY . .
 
-# Create runtime directories
-RUN mkdir -p \
+# Create non-root runtime user and runtime directories
+RUN groupadd --gid 10001 drishti \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin drishti \
+    && mkdir -p \
     var/log/cowrie \
     var/log/ftp \
     var/log/web \
@@ -29,7 +31,10 @@ RUN mkdir -p \
     var/log/collector \
     var/data \
     var/run \
-    services/ftp/uploads
+    services/ftp/uploads \
+    && chown -R 10001:10001 /app/var /app/services/ftp/uploads
+
+USER 10001:10001
 
 # Expose platform ports
 # 2222: SSH Honeypot (Cowrie)

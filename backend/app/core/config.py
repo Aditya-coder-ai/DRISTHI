@@ -73,10 +73,34 @@ class BackendSettings(BaseSettings):
     SESSION_IDLE_TIMEOUT_SECONDS: int = 1800  # 30 mins idle -> session closed
     MAX_BATCH_INGESTION_SIZE: int = 200
 
-    # Webhook Delivery Settings
+    # Webhook Delivery & Verification Settings
     WEBHOOK_TIMEOUT_SECONDS: int = int(os.getenv("WEBHOOK_TIMEOUT_SECONDS", "5"))
     WEBHOOK_MAX_RETRIES: int = int(os.getenv("WEBHOOK_MAX_RETRIES", "3"))
     WEBHOOK_ALLOW_INTERNAL_URLS: bool = os.getenv("WEBHOOK_ALLOW_INTERNAL_URLS", "false").lower() in ("true", "1", "yes")
+    STRIPE_WEBHOOK_SECRET: Optional[str] = None
+    STRIPE_WEBHOOK_TOLERANCE_SECONDS: int = int(os.getenv("STRIPE_WEBHOOK_TOLERANCE_SECONDS", "300"))
+
+    # Cross-Service Breadcrumb Lateral Movement Correlation Settings
+    BREADCRUMB_CORRELATION_WINDOW_SECONDS: int = int(os.getenv("BREADCRUMB_CORRELATION_WINDOW_SECONDS", "86400"))
+    BREADCRUMB_ALLOW_CROSS_IP_CORRELATION: bool = os.getenv(
+        "BREADCRUMB_ALLOW_CROSS_IP_CORRELATION", "true"
+    ).lower() in ("true", "1", "yes")
+
+    # Alert Tiering & Incident Aggregation Settings
+    INCIDENT_CORRELATION_WINDOW_SECONDS: int = int(os.getenv("INCIDENT_CORRELATION_WINDOW_SECONDS", "7200"))
+    BRUTE_FORCE_FAILURE_THRESHOLD: int = int(os.getenv("BRUTE_FORCE_FAILURE_THRESHOLD", "3"))
+    DEFAULT_WEBHOOK_ALERT_THRESHOLD: str = os.getenv("DEFAULT_WEBHOOK_ALERT_THRESHOLD", "HIGH").upper()
+
+    # Phase 3 RL Adaptive Deception Engine Settings
+    RL_DEFAULT_EXECUTION_MODE: str = os.getenv("RL_DEFAULT_EXECUTION_MODE", "shadow").lower()
+    RL_DEFAULT_ARTIFACT_PATH: str = os.getenv(
+        "RL_DEFAULT_ARTIFACT_PATH",
+        str(PROJECT_ROOT / "rl_engine" / "artifacts" / "linucb_v1.json"),
+    )
+    RL_DEFAULT_V2_ARTIFACT_PATH: str = os.getenv(
+        "RL_DEFAULT_V2_ARTIFACT_PATH",
+        str(PROJECT_ROOT / "rl_engine" / "artifacts" / "linucb_v2.json"),
+    )
 
 
 

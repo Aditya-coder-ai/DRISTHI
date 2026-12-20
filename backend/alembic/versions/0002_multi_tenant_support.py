@@ -22,16 +22,16 @@ def upgrade() -> None:
         sa.Column('tenant_id', sa.String(length=64), nullable=False),
         sa.Column('name', sa.String(length=128), nullable=False),
         sa.Column('description', sa.String(length=256), nullable=True),
-        sa.Column('is_active', sa.Boolean(), nullable=False, server_default='1'),
+        sa.Column('is_active', sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False, server_default=sa.func.current_timestamp()),
         sa.PrimaryKeyConstraint('tenant_id')
     )
     op.create_index('ix_tenants_tenant_id', 'tenants', ['tenant_id'])
 
-    # 2. Seed default tenant
+    # 2. Seed default tenant (SQL-standard TRUE for PostgreSQL & SQLite compatibility)
     op.execute(
         "INSERT INTO tenants (tenant_id, name, description, is_active) "
-        "VALUES ('tenant-apex-001', 'Apex Financial Group', 'Default enterprise tenant', 1)"
+        "VALUES ('tenant-apex-001', 'Apex Financial Group', 'Default enterprise tenant', TRUE)"
     )
 
     # 3. Add tenant_id to attack_events

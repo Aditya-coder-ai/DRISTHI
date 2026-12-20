@@ -24,9 +24,16 @@ from backend.app.api.routes import (
     webhooks,
     alerts,
     intelligence,
+    breadcrumbs,
+    incidents,
+    ingest_tokens,
+    rl,
+    threat_intel,
 )
 from backend.app.core.config import settings
 from backend.app.core.exceptions import DrishtiException
+from backend.app.core.feed_auth import FeedTokenBoundaryMiddleware
+from backend.app.core.ingest_auth import IngestTokenBoundaryMiddleware
 from backend.app.core.logging import logger
 from backend.app.database.connection import init_db
 
@@ -52,6 +59,12 @@ app = FastAPI(
     redoc_url="/redoc",
     openapi_url="/openapi.json",
 )
+
+# Write-only, asset-scoped IngestToken enforcement boundary
+app.add_middleware(IngestTokenBoundaryMiddleware)
+
+# Read-only, blocklist-scoped FeedToken enforcement boundary
+app.add_middleware(FeedTokenBoundaryMiddleware)
 
 # CORS Configuration
 app.add_middleware(
@@ -97,6 +110,11 @@ app.include_router(integrations.router, prefix=settings.API_V1_PREFIX, tags=["In
 app.include_router(webhooks.router, prefix=settings.API_V1_PREFIX, tags=["Webhooks"])
 app.include_router(alerts.router, prefix=settings.API_V1_PREFIX, tags=["Security Alerts"])
 app.include_router(intelligence.router, prefix=settings.API_V1_PREFIX, tags=["Threat Intelligence"])
+app.include_router(breadcrumbs.router, prefix="/api/v1", tags=["Breadcrumb Graph"])
+app.include_router(incidents.router, prefix="/api/v1", tags=["Incidents"])
+app.include_router(ingest_tokens.router, prefix="/api/v1", tags=["Ingest Tokens & Bundles"])
+app.include_router(rl.router, prefix="/api/v1", tags=["RL Adaptive Deception"])
+app.include_router(threat_intel.router, prefix="/api/v1", tags=["Threat Intel Blocklist Feed"])
 app.include_router(websocket.router, tags=["WebSockets"])
 
 

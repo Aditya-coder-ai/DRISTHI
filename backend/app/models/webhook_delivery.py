@@ -34,6 +34,13 @@ class WebhookDelivery(Base):
         nullable=False,
         index=True,
     )
+    incident_id = Column(
+        String(64),
+        ForeignKey("incidents.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    escalated_tier = Column(String(16), nullable=True)
     destination_url = Column(String(512), nullable=False)
     event_type = Column(String(64), nullable=False, index=True)
     severity = Column(String(32), nullable=False)
@@ -67,6 +74,7 @@ class WebhookDelivery(Base):
         Index("ix_deliveries_tenant_status", "tenant_id", "status"),
         Index("ix_deliveries_tenant_integration", "tenant_id", "integration_id"),
         Index("ix_deliveries_event_integration", "event_id", "integration_id"),
+        Index("ix_deliveries_incident_integration_tier", "incident_id", "integration_id", "escalated_tier"),
     )
 
     def to_dict(self):
@@ -75,6 +83,8 @@ class WebhookDelivery(Base):
             "tenant_id": self.tenant_id,
             "integration_id": self.integration_id,
             "event_id": self.event_id,
+            "incident_id": self.incident_id,
+            "escalated_tier": self.escalated_tier,
             "destination_url": self.destination_url,
             "event_type": self.event_type,
             "severity": self.severity,

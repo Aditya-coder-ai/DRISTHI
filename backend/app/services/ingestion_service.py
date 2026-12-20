@@ -1,6 +1,6 @@
 """Central Event Ingestion Pipeline Service."""
 
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Optional, Union
 from sqlalchemy.orm import Session
 from backend.app.core.logging import logger
 from backend.app.integrations.person1_adapter import Person1SecurityEventAdapter
@@ -8,8 +8,12 @@ from backend.app.models.event import AttackEvent
 from backend.app.models.honeytoken import Honeytoken
 from backend.app.models.mitre import MitreMapping
 from backend.app.schemas.event import IngestionResponse, AttackEventCreate
+from backend.app.schemas.incident import AlertTier
+from backend.app.services.alert_tiering_service import AlertTieringService
 from backend.app.services.asset_service import AssetService
 from backend.app.services.attacker_service import AttackerService
+from backend.app.services.breadcrumb_service import BreadcrumbCorrelationService
+from backend.app.services.incident_service import IncidentAggregationService
 from backend.app.services.mitre_service import MitreService
 from backend.app.services.session_service import SessionService
 from backend.app.services.webhook_service import WebhookDeliveryService
@@ -25,6 +29,9 @@ class IngestionService:
         self.asset_service = AssetService(db)
         self.session_service = SessionService(db)
         self.attacker_service = AttackerService(db)
+        self.breadcrumb_correlator = BreadcrumbCorrelationService(db)
+        self.tiering_service = AlertTieringService(db)
+        self.incident_service = IncidentAggregationService(db)
 
     def ingest_payload(self, payload: Union[Dict[str, Any], List[Dict[str, Any]]]) -> IngestionResponse:
         """Processes a single event or a batch of events with transactional safety."""
@@ -47,6 +54,8 @@ class IngestionService:
         errors = []
         persisted_events = []
         persisted_full_events = []
+        pending_incident_webhooks = []
+        ws_frames = []
 
         for raw_item in raw_events:
             processed += 1
@@ -128,7 +137,6 @@ class IngestionService:
                     )
                     self.db.add(mitre_model)
 
-                persisted += 1
                 persisted_full_events.append(event_model.to_dict())
                 persisted_events.append({
                     "event_id": event_create.event_id,
@@ -137,22 +145,81 @@ class IngestionService:
                     "severity": event_create.severity,
                 })
 
-                # 7. Broadcast real-time update
-                ws_manager.broadcast_sync({
-                    "type": "NEW_EVENT",
-                    "data": {
-                        "event_id": event_create.event_id,
-                        "tenant_id": event_create.tenant_id,
-                        "session_id": event_create.session_id,
-                        "source_service": event_create.source_service,
-                        "asset_id": event_create.asset_id,
-                        "source_ip": event_create.source_ip,
-                        "event_type": event_create.event_type,
-                        "username": event_create.username,
-                        "severity": event_create.severity,
-                        "timestamp": event_create.timestamp.isoformat(),
-                    }
-                })
+                # 6b. Evaluate Cross-Service Breadcrumb Lateral Movement Correlation
+                incidents = self.breadcrumb_correlator.correlate_event(
+                    target_event=event_model,
+                    attacker_profile=attacker_profile,
+                    session=session,
+                )
+
+                # 6c. Score event (1-100) and aggregate into evolving Incident timeline
+                assessment = self.tiering_service.score_event(event_model)
+                agg = self.incident_service.aggregate_event(event_model, assessment)
+
+                persisted += 1
+                if agg.should_dispatch_webhook and agg.incident is not None:
+                    pending_incident_webhooks.append({
+                        "incident_id": agg.incident.id,
+                        "event_id": event_model.event_id,
+                        "tier": agg.webhook_tier or agg.incident.severity,
+                        "event_name": agg.webhook_event_name or "incident.escalated",
+                    })
+
+                # 7. Queue real-time WebSocket frames (suppress raw NOISE event spam)
+                if assessment.tier != AlertTier.NOISE:
+                    ws_frames.append({
+                        "type": "NEW_EVENT",
+                        "data": {
+                            "event_id": event_model.event_id,
+                            "tenant_id": event_model.tenant_id,
+                            "session_id": event_model.session_id,
+                            "incident_id": event_model.incident_id,
+                            "source_service": event_model.source_service,
+                            "asset_id": event_model.asset_id,
+                            "source_ip": event_model.source_ip,
+                            "event_type": event_model.event_type,
+                            "username": event_model.username,
+                            "severity": event_model.severity,
+                            "threat_score": event_model.threat_score,
+                            "alert_tier": event_model.alert_tier,
+                            "timestamp": event_create.timestamp.isoformat(),
+                        }
+                    })
+
+                if agg.incident is not None and agg.action in ("created", "updated"):
+                    ws_frames.append({
+                        "type": f"incident.{agg.action}",
+                        "data": agg.incident.to_dict(),
+                    })
+
+                lm_list = (event_model.metadata_ or {}).get("lateral_movement_incidents") or []
+                lm_by_id = {entry["incident_id"]: entry for entry in lm_list if "incident_id" in entry}
+                primary_lm = (event_model.metadata_ or {}).get("lateral_movement") or {}
+                for inc in incidents:
+                    lm_info = lm_by_id.get(inc.incident_id, primary_lm)
+                    ws_frames.append({
+                        "type": "LATERAL_MOVEMENT_DETECTED",
+                        "data": {
+                            "incident_id": inc.incident_id,
+                            "tenant_id": inc.tenant_id,
+                            "breadcrumb_link_id": inc.breadcrumb_link_id,
+                            "honeytoken_id": inc.honeytoken_id,
+                            "token_value_masked": lm_info.get("token_value_masked"),
+                            "source_asset_id": inc.source_asset_id,
+                            "target_asset_id": inc.target_asset_id,
+                            "source_event_id": inc.source_event_id,
+                            "target_event_id": inc.target_event_id,
+                            "source_ip": inc.source_ip,
+                            "source_session_id": inc.source_session_id,
+                            "target_session_id": inc.target_session_id,
+                            "correlation_match_type": inc.correlation_match_type,
+                            "placement_path": inc.placement_path,
+                            "severity": inc.severity,
+                            "mitre_techniques": inc.mitre_techniques or [],
+                            "kill_chain_summary": inc.kill_chain_summary,
+                            "detected_at": inc.detected_at.isoformat() if inc.detected_at else None,
+                        },
+                    })
 
             except Exception as exc:
                 logger.error("Error processing event item #%d: %s", processed, exc)
@@ -172,10 +239,17 @@ class IngestionService:
                 errors=[f"Database transaction commit failed: {str(exc)}"],
             )
 
-        # 8. Trigger non-blocking asynchronous webhook notifications for persisted events
-        for p_evt in persisted_events:
+        # 7b. Broadcast committed real-time updates safely
+        for frame in ws_frames:
             try:
-                WebhookDeliveryService.dispatch_async(p_evt)
+                ws_manager.broadcast_sync(frame)
+            except Exception as ws_exc:
+                logger.debug("WebSocket broadcast failed safely: %s", ws_exc)
+
+        # 8. Trigger non-blocking deduplicated incident webhooks only on threshold crossing / escalation
+        for dispatch_req in pending_incident_webhooks:
+            try:
+                WebhookDeliveryService.dispatch_incident_async(dispatch_req)
             except Exception as w_exc:
                 logger.error("Webhook dispatch failed safely: %s", w_exc)
 

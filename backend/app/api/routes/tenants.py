@@ -3,7 +3,7 @@
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from backend.app.api.deps import get_tenant_service
-from backend.app.schemas.tenant import TenantCreate, TenantResponse
+from backend.app.schemas.tenant import TenantCreate, TenantResponse, TenantUpdate
 from backend.app.services.tenant_service import TenantService
 
 router = APIRouter()
@@ -43,6 +43,25 @@ def list_tenants(tenant_service: TenantService = Depends(get_tenant_service)):
 )
 def get_tenant(tenant_id: str, tenant_service: TenantService = Depends(get_tenant_service)):
     tenant = tenant_service.get_tenant(tenant_id)
+    if not tenant:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Tenant '{tenant_id}' not found",
+        )
+    return tenant.to_dict()
+
+
+@router.patch(
+    "/tenants/{tenant_id}",
+    response_model=TenantResponse,
+    summary="Update tenant settings including webhook_alert_threshold",
+)
+def update_tenant(
+    tenant_id: str,
+    payload: TenantUpdate,
+    tenant_service: TenantService = Depends(get_tenant_service),
+):
+    tenant = tenant_service.update_tenant(tenant_id, payload)
     if not tenant:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

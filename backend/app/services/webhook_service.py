@@ -19,6 +19,7 @@ from backend.app.core.config import settings
 from backend.app.core.logging import logger
 from backend.app.core.security import sanitize_credentials
 from backend.app.models.event import AttackEvent
+from backend.app.models.incident import Incident
 from backend.app.models.integration import IntegrationConfig
 from backend.app.models.webhook_delivery import WebhookDelivery
 from backend.app.schemas.webhook import WebhookDeliveryStatus
@@ -346,6 +347,187 @@ class WebhookDeliveryService:
                     svc.dispatch_for_event(event)
             except Exception as exc:
                 logger.error("Async webhook dispatch error for event %s: %s", event_dict.get("event_id"), exc)
+            finally:
+                db.close()
+
+        _delivery_executor.submit(_run)
+
+    @classmethod
+    def matches_incident_subscriptions(
+        cls,
+        config_metadata: Dict[str, Any],
+        webhook_event_name: str,
+        trigger_event_type: str,
+        alert_tier: str,
+    ) -> bool:
+        """Matches incident webhooks against subscriptions (supports '*', incident.*, and trigger event_type)."""
+        meta = config_metadata or {}
+        subscribed_events = meta.get("events") or meta.get("event_subscriptions") or ["*"]
+
+        if "*" not in subscribed_events:
+            clean_events = {e.strip().lower() for e in subscribed_events if isinstance(e, str)}
+            if (
+                webhook_event_name.strip().lower() not in clean_events
+                and trigger_event_type.strip().lower() not in clean_events
+            ):
+                return False
+
+        min_severity = meta.get("min_severity")
+        if min_severity:
+            sev_levels = ["noise", "low", "suspicious", "medium", "high", "critical"]
+            tier_map = {"noise": 0, "low": 1, "suspicious": 2, "medium": 2, "high": 3, "critical": 4}
+            min_clean = min_severity.strip().lower()
+            evt_clean = alert_tier.strip().lower()
+            if min_clean in tier_map and evt_clean in tier_map:
+                if tier_map[evt_clean] < tier_map[min_clean]:
+                    return False
+
+        return True
+
+    @classmethod
+    def build_incident_webhook_payload(
+        cls,
+        incident: Incident,
+        trigger_event: AttackEvent,
+        alert_tier: str,
+        webhook_event_name: str,
+    ) -> Dict[str, Any]:
+        """Constructs a redacted HMAC webhook payload combining incident story and trigger event context."""
+        base = cls.build_webhook_payload(trigger_event)
+        base.update({
+            "severity": alert_tier.lower(),
+            "incident_id": incident.id,
+            "incident_event": webhook_event_name,
+            "alert_tier": alert_tier.upper(),
+            "risk_score": incident.risk_score,
+            "status": incident.status,
+            "attacker_ip": incident.attacker_ip,
+            "mitre_techniques": incident.mitre_techniques or [],
+            "assets_touched": incident.assets_touched or [],
+            "summary": incident.summary,
+            "event_count": incident.event_count,
+            "first_seen_at": incident.first_seen_at.isoformat() if incident.first_seen_at else None,
+            "last_seen_at": incident.last_seen_at.isoformat() if incident.last_seen_at else None,
+        })
+        return base
+
+    def dispatch_for_incident(
+        self,
+        incident: Incident,
+        trigger_event: AttackEvent,
+        alert_tier: str,
+        webhook_event_name: str = "incident.escalated",
+    ) -> List[WebhookDelivery]:
+        """Dispatches deduplicated HMAC webhooks when an incident crosses threshold or escalates."""
+        clean_tier = alert_tier.strip().upper()
+        if clean_tier == "NOISE":
+            return []
+
+        integrations = self.db.query(IntegrationConfig).filter(
+            IntegrationConfig.tenant_id == incident.tenant_id,
+            IntegrationConfig.integration_type == "webhook",
+            IntegrationConfig.enabled.is_(True),
+        ).all()
+        if not integrations:
+            return []
+
+        payload_dict = self.build_incident_webhook_payload(
+            incident=incident,
+            trigger_event=trigger_event,
+            alert_tier=clean_tier,
+            webhook_event_name=webhook_event_name,
+        )
+
+        deliveries = []
+        for intg in integrations:
+            meta = intg.config_metadata or {}
+            dest_url = meta.get("url") or meta.get("endpoint_url")
+            if not dest_url:
+                continue
+
+            if not self.matches_incident_subscriptions(
+                meta,
+                webhook_event_name=webhook_event_name,
+                trigger_event_type=trigger_event.event_type,
+                alert_tier=clean_tier,
+            ):
+                continue
+
+            # Deduplicate per (incident_id, integration_id, escalated_tier)
+            existing_delivery = self.db.query(WebhookDelivery).filter(
+                WebhookDelivery.incident_id == incident.id,
+                WebhookDelivery.integration_id == intg.integration_id,
+                WebhookDelivery.escalated_tier == clean_tier,
+            ).first()
+            if existing_delivery:
+                logger.info(
+                    "Skipping duplicate incident webhook for incident_id=%s integration_id=%s tier=%s",
+                    incident.id,
+                    intg.integration_id,
+                    clean_tier,
+                )
+                continue
+
+            delivery_id = f"dlv-{uuid.uuid4().hex[:12]}"
+            now = datetime.now(timezone.utc)
+            delivery = WebhookDelivery(
+                delivery_id=delivery_id,
+                tenant_id=incident.tenant_id,
+                integration_id=intg.integration_id,
+                event_id=trigger_event.event_id,
+                incident_id=incident.id,
+                escalated_tier=clean_tier,
+                destination_url=dest_url,
+                event_type=webhook_event_name,
+                severity=clean_tier.lower(),
+                payload=payload_dict,
+                status=WebhookDeliveryStatus.PENDING.value,
+                attempts=0,
+                max_attempts=settings.WEBHOOK_MAX_RETRIES,
+                created_at=now,
+                updated_at=now,
+            )
+            self.db.add(delivery)
+            deliveries.append((delivery, intg))
+
+        if deliveries:
+            self.db.commit()
+            for d, _ in deliveries:
+                self.db.refresh(d)
+
+        dispatched_models = []
+        for delivery, intg in deliveries:
+            self._execute_single_delivery(delivery, intg)
+            dispatched_models.append(delivery)
+
+        return dispatched_models
+
+    @classmethod
+    def dispatch_incident_async(cls, dispatch_dict: Dict[str, Any]):
+        """Dispatches an incident-threshold webhook in the background thread pool."""
+        def _run():
+            from backend.app.database.connection import SessionLocal
+            db = SessionLocal()
+            try:
+                incident_id = dispatch_dict.get("incident_id")
+                event_id = dispatch_dict.get("event_id")
+                tier = dispatch_dict.get("tier") or "HIGH"
+                event_name = dispatch_dict.get("event_name") or "incident.escalated"
+                incident = db.query(Incident).filter(Incident.id == incident_id).first()
+                trigger_event = db.query(AttackEvent).filter(AttackEvent.event_id == event_id).first()
+                if incident and trigger_event:
+                    cls(db).dispatch_for_incident(
+                        incident=incident,
+                        trigger_event=trigger_event,
+                        alert_tier=tier,
+                        webhook_event_name=event_name,
+                    )
+            except Exception as exc:
+                logger.error(
+                    "Async incident webhook dispatch error for incident_id=%s: %s",
+                    dispatch_dict.get("incident_id"),
+                    exc,
+                )
             finally:
                 db.close()
 

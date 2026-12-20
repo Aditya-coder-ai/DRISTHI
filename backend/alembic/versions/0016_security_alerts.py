@@ -1,10 +1,10 @@
-"""0008 - Security Alerts
+"""0016 - Security Alerts
 
 Creates security_alerts table for storing structured threat intelligence alerts,
 rule matches, evidence details, and recommended actions.
 
-Revision ID: 0008_security_alerts
-Revises: 0007_webhook_deliveries
+Revision ID: 0016_security_alerts
+Revises: 0015_drop_legacy_attacker_ip_uq
 """
 
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision: str = "0008_security_alerts"
-down_revision: Union[str, None] = "0007_webhook_deliveries"
+revision: str = "0016_security_alerts"
+down_revision: Union[str, None] = "0015_drop_legacy_attacker_ip_uq"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

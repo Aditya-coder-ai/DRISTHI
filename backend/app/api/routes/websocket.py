@@ -1,6 +1,7 @@
 """WebSocket router for live event streaming."""
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from typing import Optional
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from backend.app.core.logging import logger
 from backend.app.websocket.manager import ws_manager
 
@@ -8,9 +9,12 @@ router = APIRouter()
 
 
 @router.websocket("/ws/events")
-async def websocket_events_endpoint(websocket: WebSocket):
+async def websocket_events_endpoint(
+    websocket: WebSocket,
+    tenant_id: Optional[str] = Query(None, description="Optional tenant scope filter for streamed events"),
+):
     """Establishes real-time push telemetry feed for the frontend dashboard."""
-    await ws_manager.connect(websocket)
+    await ws_manager.connect(websocket, tenant_id=tenant_id)
     try:
         while True:
             # Keep connection open, handle client heartbeats

@@ -1,21 +1,58 @@
 version: '3.8'
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: drishti-postgres
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-drishti}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-drishti_dev}
+      - POSTGRES_DB=${POSTGRES_DB:-drishti}
+    ports:
+      # Exposed on 5433 by default so host port 5432 remains free for db-honeypot
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - drishti-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"${POSTGRES_USER:-drishti}\" -d \"${POSTGRES_DB:-drishti}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
   central-backend:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: drishti-central-backend
-    command: ["python", "-m", "uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && exec python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
     ports:
       - "8000:8000"
     volumes:
       - ./var/data:/app/var/data
       - ./var/log:/app/var/log
     environment:
-      - DATABASE_URL=${DATABASE_URL:-sqlite:///var/data/drishti_central.db}
-      - BACKEND_API_KEY=${BACKEND_API_KEY:-drishti-sec-token-2026}
-      - FRONTEND_ORIGINS=${FRONTEND_ORIGINS:-http://localhost:5173,http://localhost:3000}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-drishti}:${POSTGRES_PASSWORD:-drishti_dev}@postgres:5432/${POSTGRES_DB:-drishti}}
+      - BACKEND_API_KEY=${BACKEND_API_KEY:-}
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
+      - FRONTEND_ORIGINS=${FRONTEND_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json,sys,urllib.request; data=json.loads(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).read()); sys.exit(0 if data.get('database')=='connected' else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     restart: unless-stopped
 
   ssh-honeypot:
@@ -93,12 +130,16 @@ services:
     environment:
       - DECEPTION_ENV=production
       - BACKEND_API_URL=${BACKEND_API_URL:-http://central-backend:8000/api/events}
-      - BACKEND_API_KEY=${BACKEND_API_KEY:-drishti-sec-token-2026}
+      - BACKEND_API_KEY=${BACKEND_API_KEY:-}
       - EVENT_BATCH_SIZE=50
       - RETRY_LIMIT=5
     depends_on:
-      - central-backend
+      central-backend:
+        condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  drishti-pgdata:
 
 networks:
   default:

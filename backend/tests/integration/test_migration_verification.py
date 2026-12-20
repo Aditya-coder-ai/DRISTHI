@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 
 
 def test_alembic_multi_tenant_migration_clean_backfill():
@@ -129,10 +129,141 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             webhook_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='webhook_deliveries'")).scalar()
             assert webhook_count == 1
 
+            # Verify breadcrumb_links and lateral_movement_incidents tables from 0008 migration
+            breadcrumb_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='breadcrumb_links'")).scalar()
+            assert breadcrumb_count == 1
+            incidents_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='lateral_movement_incidents'")).scalar()
+            assert incidents_count == 1
+
+            # Verify incidents table and additive columns from 0009 migration
+            agg_incidents_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='incidents'")).scalar()
+            assert agg_incidents_count == 1
+            tenant_thresh = conn.execute(text("SELECT webhook_alert_threshold FROM tenants WHERE tenant_id = 'tenant-apex-001'")).scalar()
+            assert tenant_thresh == "HIGH"
+            evt_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(attack_events)")).fetchall()}
+            assert {"incident_id", "threat_score", "alert_tier"}.issubset(evt_cols)
+            deliv_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(webhook_deliveries)")).fetchall()}
+            assert {"incident_id", "escalated_tier"}.issubset(deliv_cols)
+
+            # Verify ingest_tokens table from 0010 migration
+            ingest_tok_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ingest_tokens'")).scalar()
+            assert ingest_tok_count == 1
+
+            # Verify Phase 3 RL tables from 0011 migration
+            rl_pol_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_tenant_policies'")).scalar()
+            assert rl_pol_count == 1
+            rl_dec_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_decision_logs'")).scalar()
+            assert rl_dec_count == 1
+            rl_exp_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_experience_logs'")).scalar()
+            assert rl_exp_count == 1
+
+            # Verify Threat Intel Blocklist tables from 0012 migration
+            ti_cfg_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='threat_feed_configs'")).scalar()
+            assert ti_cfg_count == 1
+            ti_rules_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='blocklist_rules'")).scalar()
+            assert ti_rules_count == 1
+            ti_tok_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='threat_feed_tokens'")).scalar()
+            assert ti_tok_count == 1
+
+            # Verify ineligible_reasons column from 0013 migration
+            rl_dec_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(rl_decision_logs)")).fetchall()}
+            assert "ineligible_reasons" in rl_dec_cols
+
+            # Verify token_value_masked widened to VARCHAR(512) by 0014 migration
+            htk_cols = {col["name"]: col for col in inspect(conn).get_columns("honeytokens")}
+            assert htk_cols["token_value_masked"]["type"].length == 512
+
+            # Verify 0015 migration dropped legacy single-column UNIQUE(source_ip) on attacker_profiles
+            # while keeping composite uq_attacker_tenant_source_ip(tenant_id, source_ip)
+            atk_uqs = inspect(conn).get_unique_constraints("attacker_profiles")
+            assert not any((uq.get("column_names") or []) == ["source_ip"] for uq in atk_uqs)
+            assert any(
+                (uq.get("column_names") or []) == ["tenant_id", "source_ip"]
+                for uq in atk_uqs
+            )
+
+        # 3-pre. Verify two tenants can record the same source_ip in attacker_profiles at head
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO tenants (tenant_id, name, is_active) "
+                    "VALUES ('tenant-beta-002', 'Beta Tenant', TRUE)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO attacker_profiles ("
+                    "attacker_id, tenant_id, source_ip, first_seen, last_seen, total_events, "
+                    "total_sessions, highest_severity, attempted_usernames, attempted_commands, "
+                    "services_targeted, risk_score, created_at, updated_at"
+                    ") VALUES ("
+                    "'atk-mig-a', 'tenant-apex-001', '198.51.100.50', '2026-11-17 12:00:00', "
+                    "'2026-11-17 12:05:00', 1, 1, 'low', '[]', '[]', '[]', 1.0, "
+                    "'2026-11-17 12:00:00', '2026-11-17 12:00:00'"
+                    "), ("
+                    "'atk-mig-b', 'tenant-beta-002', '198.51.100.50', '2026-11-17 12:00:00', "
+                    "'2026-11-17 12:05:00', 1, 1, 'low', '[]', '[]', '[]', 1.0, "
+                    "'2026-11-17 12:00:00', '2026-11-17 12:00:00'"
+                    ")"
+                )
+            )
+            conn.execute(text("DELETE FROM attacker_profiles WHERE attacker_id IN ('atk-mig-a', 'atk-mig-b')"))
+            conn.execute(text("DELETE FROM tenants WHERE tenant_id = 'tenant-beta-002'"))
+
+        # Verify 0015 downgrade restores single-column UNIQUE(source_ip) and re-upgrade removes it
+        command.downgrade(alembic_cfg, "0014_widen_honeytoken_masked")
+        with engine.connect() as conn:
+            atk_uqs_down = inspect(conn).get_unique_constraints("attacker_profiles")
+            assert any((uq.get("column_names") or []) == ["source_ip"] for uq in atk_uqs_down)
+
+        command.upgrade(alembic_cfg, "head")
+        with engine.connect() as conn:
+            atk_uqs_up = inspect(conn).get_unique_constraints("attacker_profiles")
+            assert not any((uq.get("column_names") or []) == ["source_ip"] for uq in atk_uqs_up)
+
+        # 3a. Verify 0014 downgrade safely truncates >128-char masked values and shrinks column to 128
+        long_masked = "postgresql://db_canary_" + ("a" * 120) + ":****@db-cluster.corp.internal:5432/test_db"
+        assert len(long_masked) > 128
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO honeytokens ("
+                    "token_id, tenant_id, asset_id, token_type, name, "
+                    "token_value_masked, token_hash, status, metadata, trigger_count"
+                    ") VALUES ("
+                    ":token_id, 'tenant-apex-001', 'db-001', 'database_credential', 'Long URI Test', "
+                    ":masked, :tok_hash, 'active', '{}', 0"
+                    ")"
+                ),
+                {"token_id": "htk-long-0014", "masked": long_masked, "tok_hash": "a" * 64},
+            )
+
+        command.downgrade(alembic_cfg, "0013_rl_decision_ineligible_reasons")
+        with engine.connect() as conn:
+            htk_cols_down = {col["name"]: col for col in inspect(conn).get_columns("honeytokens")}
+            assert htk_cols_down["token_value_masked"]["type"].length == 128
+            truncated = conn.execute(
+                text("SELECT token_value_masked FROM honeytokens WHERE token_id = 'htk-long-0014'")
+            ).scalar()
+            assert truncated == long_masked[:128]
+
+        command.upgrade(alembic_cfg, "head")
+        with engine.begin() as conn:
+            htk_cols_up = {col["name"]: col for col in inspect(conn).get_columns("honeytokens")}
+            assert htk_cols_up["token_value_masked"]["type"].length == 512
+            conn.execute(text("DELETE FROM honeytokens WHERE token_id = 'htk-long-0014'"))
+
+        # 3b. Verify 0013 downgrade cleanly removes ineligible_reasons without dropping rl_decision_logs
+        command.downgrade(alembic_cfg, "0012_threat_intel_blocklist")
+        with engine.connect() as conn:
+            rl_dec_cols_after = {row[1] for row in conn.execute(text("PRAGMA table_info(rl_decision_logs)")).fetchall()}
+            assert "ineligible_reasons" not in rl_dec_cols_after
+            assert conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_decision_logs'")).scalar() == 1
+
         # 4. Downgrade back to 0001_initial_schema to verify clean reversal
         command.downgrade(alembic_cfg, "0001_initial_schema")
 
-        # Verify tenants, deceptive_assets, honeytokens, deployments, integration_configs, and webhook_deliveries tables dropped
+        # Verify tenants, deceptive_assets, honeytokens, deployments, integration_configs, webhook_deliveries, and breadcrumb tables dropped
         with engine.connect() as conn:
             tenants_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='tenants'")).scalar()
             assert tenants_count == 0
@@ -146,6 +277,26 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             assert intg_dropped_count == 0
             webhook_dropped_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='webhook_deliveries'")).scalar()
             assert webhook_dropped_count == 0
+            breadcrumb_dropped_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='breadcrumb_links'")).scalar()
+            assert breadcrumb_dropped_count == 0
+            incidents_dropped_count = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='lateral_movement_incidents'")).scalar()
+            assert incidents_dropped_count == 0
+            agg_incidents_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='incidents'")).scalar()
+            assert agg_incidents_dropped == 0
+            ingest_tok_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ingest_tokens'")).scalar()
+            assert ingest_tok_dropped == 0
+            rl_pol_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_tenant_policies'")).scalar()
+            assert rl_pol_dropped == 0
+            rl_dec_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_decision_logs'")).scalar()
+            assert rl_dec_dropped == 0
+            rl_exp_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='rl_experience_logs'")).scalar()
+            assert rl_exp_dropped == 0
+            ti_cfg_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='threat_feed_configs'")).scalar()
+            assert ti_cfg_dropped == 0
+            ti_rules_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='blocklist_rules'")).scalar()
+            assert ti_rules_dropped == 0
+            ti_tok_dropped = conn.execute(text("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='threat_feed_tokens'")).scalar()
+            assert ti_tok_dropped == 0
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
