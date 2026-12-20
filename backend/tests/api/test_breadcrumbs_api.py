@@ -79,7 +79,7 @@ def seed_tenants_and_assets(test_db: Session):
             token_metadata={},
         ),
         Honeytoken(
-            token_id="htk-revoked-a-01",
+            token_id="ht-off-01",
             tenant_id=TENANT_A,
             asset_id="db-001",
             token_type="database_credential",
@@ -121,7 +121,7 @@ def test_create_breadcrumb_with_generated_token_and_fetch_graph(client: TestClie
                 },
                 "metadata": {
                     "database": "payroll_2026",
-                    "password": "ShouldNotBeStoredInMetadata",
+                    "password": "test-meta-000",
                 },
             },
         )
@@ -135,14 +135,14 @@ def test_create_breadcrumb_with_generated_token_and_fetch_graph(client: TestClie
     assert created["artifact"]["artifact_type"] == "env_file"
     assert created["artifact"]["contains_plaintext_secret"] is True
     assert "DB_HOST=db-cluster.internal" in created["artifact"]["content"]
-    assert "ShouldNotBeStoredInMetadata" not in str(created["metadata"])
+    assert "test-meta-000" not in str(created["metadata"])
     assert created["metadata"]["password_redacted"] is True
 
     # Extract generated fake password so we verify it NEVER appears in logs or subsequent API reads
     db_pass_line = [ln for ln in created["artifact"]["content"].splitlines() if ln.startswith("DB_PASSWORD=")][0]
     generated_pass = db_pass_line.split("=", 1)[1]
     assert generated_pass not in caplog.text
-    assert "ShouldNotBeStoredInMetadata" not in caplog.text
+    assert "test-meta-000" not in caplog.text
 
     # Confirm honeytoken GET API also never exposes the raw password
     tok_res = client.get(
@@ -214,7 +214,7 @@ def test_create_breadcrumb_existing_token_duplicate_and_validation(client: TestC
             "source_asset_id": "ssh-001",
             "target_asset_id": "db-001",
             "placement_path": "/home/admin/revoked.env",
-            "honeytoken_id": "htk-revoked-a-01",
+            "honeytoken_id": "ht-off-01",
         },
     )
     assert rev_res.status_code == 400

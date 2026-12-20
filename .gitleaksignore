@@ -1,0 +1,10 @@
+# Verified false positives: synthetic test fixture strings replaced at HEAD
+4811d707acefc197ea56c16675cec8cf12dceffa:backend/tests/e2e/test_web_db_decoy_e2e.py:generic-api-key:36
+6aa2d0a5d82c5f6b724644a8c1688111d7449a8c:backend/tests/api/test_breadcrumbs_api.py:generic-api-key:71
+6aa2d0a5d82c5f6b724644a8c1688111d7449a8c:backend/tests/api/test_breadcrumbs_api.py:generic-api-key:196
+6aa2d0a5d82c5f6b724644a8c1688111d7449a8c:backend/tests/api/test_breadcrumbs_api.py:generic-api-key:230
+6aa2d0a5d82c5f6b724644a8c1688111d7449a8c:backend/tests/api/test_breadcrumbs_api.py:generic-api-key:261
+6aa2d0a5d82c5f6b724644a8c1688111d7449a8c:backend/tests/api/test_breadcrumbs_api.py:generic-api-key:274
+6aa2d0a5d82c5f6b724644a8c1688111d7449a8c:backend/tests/api/test_breadcrumbs_api.py:generic-api-key:301
+6aa2d0a5d82c5f6b724644a8c1688111d7449a8c:backend/tests/api/test_breadcrumbs_api.py:generic-api-key:314
+6aa2d0a5d82c5f6b724644a8c1688111d7449a8c:backend/tests/api/test_breadcrumbs_api.py:generic-api-key:332
