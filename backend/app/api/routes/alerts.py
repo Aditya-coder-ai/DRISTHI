@@ -58,10 +58,11 @@ def list_alerts(
 def get_alert_by_id(alert_id: str, data_access: TenantDataAccess = Depends(get_tenant_data_access)):
     try:
         alert = data_access.get_alert(alert_id)
-    except CrossTenantAccessDeniedException as exc:
+    except CrossTenantAccessDeniedException:
+        # Return 404 (not 403) so cross-tenant alert existence is not leaked.
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=str(exc),
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Security alert with ID '{alert_id}' not found",
         )
 
     if not alert:
@@ -81,10 +82,11 @@ def update_alert(
 ):
     try:
         updated = data_access.update_alert(alert_id, update_data)
-    except CrossTenantAccessDeniedException as exc:
+    except CrossTenantAccessDeniedException:
+        # Return 404 (not 403) so cross-tenant alert existence is not leaked.
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=str(exc),
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Security alert with ID '{alert_id}' not found",
         )
 
     if not updated:

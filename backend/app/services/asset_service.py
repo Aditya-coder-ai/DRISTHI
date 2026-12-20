@@ -173,6 +173,8 @@ class AssetService:
         asset_id: str,
         tenant_id: str,
         source_service: Optional[str] = None,
+        *,
+        commit: bool = True,
     ) -> DeceptiveAsset:
         """Retrieves an asset or auto-provisions a registered entry if previously uncataloged."""
         clean_id = asset_id.strip()
@@ -201,7 +203,10 @@ class AssetService:
                 updated_at=now,
             )
             self.db.add(asset)
-            self.db.commit()
+            if commit:
+                self.db.commit()
+            else:
+                self.db.flush()
             self.db.refresh(asset)
 
         return asset

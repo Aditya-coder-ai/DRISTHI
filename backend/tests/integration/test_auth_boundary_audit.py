@@ -1,7 +1,8 @@
 """Automated OpenAPI Route Auth-Boundary & Least-Privilege Token Audit Suite."""
 
 from datetime import datetime, timezone
-from fastapi.routing import APIRoute
+from fastapi import FastAPI
+from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -18,7 +19,7 @@ from backend.app.threat_intelligence.orchestrator import ThreatIntelligenceOrche
 from backend.app.threat_intelligence.pipeline import EventPipelineManager
 from backend.tests.conftest import ensure_tenant
 
-SYNTHETIC_ADMIN_KEY = "test-admin-000"
+SYNTHETIC_ADMIN_KEY = "test-admin-key"
 TENANT_A = "tenant-audit-a"
 TENANT_B = "tenant-audit-b"
 
@@ -34,6 +35,7 @@ AUTH_DEPENDENCIES = {
     "verify_service_api_key",
     "verify_ingest_or_service_api_key",
     "verify_feed_or_service_api_key",
+    "verify_ws_api_key",
 }
 
 
@@ -49,13 +51,16 @@ def _collect_dep_names(dependant, seen=None):
     return seen
 
 
-def _iter_http_routes(routes, prefix=""):
-    """Yields (method, full_path, dependency_names) across FastAPI routers (including _IncludedRouter)."""
+def _iter_routes(routes, prefix=""):
+    """Yields (method, full_path, dependency_names) across HTTP and APIWebSocketRoute entries."""
     for route in routes:
         if isinstance(route, APIRoute):
             deps = _collect_dep_names(route.dependant)
             for method in sorted(m for m in route.methods if m not in ("HEAD", "OPTIONS")):
                 yield method, prefix + route.path, deps
+        elif isinstance(route, APIWebSocketRoute):
+            deps = _collect_dep_names(route.dependant)
+            yield "WS", prefix + route.path, deps
         elif hasattr(route, "original_router") and hasattr(route, "include_context"):
             ctx = route.include_context
             sub_prefix = prefix + (getattr(ctx, "prefix", "") or "")
@@ -65,13 +70,25 @@ def _iter_http_routes(routes, prefix=""):
                 name = getattr(call, "__name__", "")
                 if name:
                     ctx_deps.add(name)
-            for method, full_path, sub_deps in _iter_http_routes(route.original_router.routes, sub_prefix):
+            for method, full_path, sub_deps in _iter_routes(route.original_router.routes, sub_prefix):
                 yield method, full_path, sub_deps | ctx_deps
+
+
+def _find_unprotected_routes(target_app: FastAPI):
+    unprotected = []
+    discovered = 0
+    for method, path, deps in _iter_routes(target_app.routes):
+        discovered += 1
+        if (method, path) in PUBLIC_ROUTE_ALLOWLIST:
+            continue
+        if not (deps & AUTH_DEPENDENCIES):
+            unprotected.append((method, path))
+    return discovered, sorted(unprotected)
 
 
 def _intelligence_get_paths(attacker_id: str = "atk-audit-01"):
     paths = []
-    for method, path, _ in _iter_http_routes(app.routes):
+    for method, path, _ in _iter_routes(app.routes):
         if method == "GET" and path.startswith("/api/intelligence/"):
             paths.append(path.replace("{attacker_id}", attacker_id))
     return sorted(set(paths))
@@ -92,19 +109,24 @@ def _seed_tenant_with_asset(db: Session, tenant_id: str, asset_id: str) -> None:
         db.commit()
 
 
-def test_all_http_routes_declare_explicit_auth_dependency():
-    """Programmatic OpenAPI gate: no non-allowlisted HTTP route may bypass auth dependencies."""
-    unprotected = []
-    discovered_count = 0
-    for method, path, deps in _iter_http_routes(app.routes):
-        discovered_count += 1
-        if (method, path) in PUBLIC_ROUTE_ALLOWLIST:
-            continue
-        if not (deps & AUTH_DEPENDENCIES):
-            unprotected.append((method, path))
+def test_route_gate_self_test_flags_unprotected_route():
+    """Self-test proves the OpenAPI/WS route gate catches deliberately unprotected routes."""
+    throwaway = FastAPI()
 
-    assert discovered_count > 50, f"Expected full route table introspection, got {discovered_count}"
-    assert unprotected == [], f"Unprotected HTTP routes detected: {sorted(unprotected)}"
+    @throwaway.get("/api/unprotected-sample")
+    def _sample():
+        return {"ok": True}
+
+    _count, offenders = _find_unprotected_routes(throwaway)
+    assert ("GET", "/api/unprotected-sample") in offenders
+
+
+def test_all_http_and_ws_routes_declare_explicit_auth_dependency():
+    """Programmatic route gate: every non-allowlisted HTTP and WS route declares auth."""
+    discovered_count, unprotected = _find_unprotected_routes(app)
+
+    assert discovered_count >= 80, f"Expected full HTTP+WS route introspection, got {discovered_count}"
+    assert unprotected == [], f"Unprotected routes detected: {unprotected}"
 
 
 def test_unauthenticated_and_invalid_key_return_401(client: TestClient, monkeypatch):
@@ -135,6 +157,10 @@ def test_unauthenticated_and_invalid_key_return_401(client: TestClient, monkeypa
         r_wrong = client.request(method, path, headers={"X-API-Key": "wrong-key-000"}, **kwargs)
         assert r_wrong.status_code == 401, f"Expected 401 (invalid key) for {method} {path}, got {r_wrong.status_code}"
 
+    # Auth runs BEFORE body validation: unauthenticated PATCH with invalid body returns 401 (not 422)
+    r_bad_body = client.patch("/api/alerts/alt-missing-01", json={"status": "not-a-real-status"})
+    assert r_bad_body.status_code == 401
+
     # Explicitly public health endpoint remains accessible without auth
     assert client.get("/api/health").status_code == 200
 
@@ -144,18 +170,24 @@ def test_ingest_token_lockout_and_api_key_prefix_rejection(
     test_db: Session,
     monkeypatch,
 ):
-    """IngestToken (even with opt-in RL scopes) receives 403 on all read/alert/intel/admin routes."""
+    """Default and RL-scoped IngestTokens get 403 on all read/alert/intel/admin routes and succeed on ingest."""
     monkeypatch.setattr(settings, "BACKEND_API_KEY", SYNTHETIC_ADMIN_KEY)
     _seed_tenant_with_asset(test_db, TENANT_A, "ssh-audit-a1")
 
-    _rec, raw_ingest_tok = IngestTokenService(test_db, TENANT_A).mint_token(
+    _rec_def, raw_default_tok = IngestTokenService(test_db, TENANT_A).mint_token(
+        IngestTokenCreateRequest(
+            name="Audit Ingest Default Token",
+            asset_id="ssh-audit-a1",
+            include_rl_scopes=False,
+        )
+    )
+    _rec_rl, raw_rl_tok = IngestTokenService(test_db, TENANT_A).mint_token(
         IngestTokenCreateRequest(
             name="Audit Ingest RL Token",
             asset_id="ssh-audit-a1",
             include_rl_scopes=True,
         )
     )
-    ingest_headers = {"X-Drishti-Ingest-Token": raw_ingest_tok, "X-Tenant-ID": TENANT_A}
 
     forbidden_calls = [
         ("GET", "/api/dashboard/stats"),
@@ -166,21 +198,44 @@ def test_ingest_token_lockout_and_api_key_prefix_rejection(
         ("GET", "/api/v1/incidents"),
         ("GET", "/api/v1/threat-intel/blocklist"),
     ]
-    for method, path in forbidden_calls:
-        kwargs = {"json": {"status": "acknowledged"}} if method == "PATCH" else {}
-        resp = client.request(method, path, headers=ingest_headers, **kwargs)
-        assert resp.status_code == 403, f"Expected 403 for IngestToken on {method} {path}, got {resp.status_code}"
 
-    # Scoped drishti_ing_* token MUST be rejected if passed via X-API-Key or Bearer (configured or empty key)
+    for label, tok in (("default", raw_default_tok), ("rl", raw_rl_tok)):
+        ingest_headers = {"X-Drishti-Ingest-Token": tok, "X-Tenant-ID": TENANT_A}
+        for method, path in forbidden_calls:
+            kwargs = {"json": {"status": "acknowledged"}} if method == "PATCH" else {}
+            resp = client.request(method, path, headers=ingest_headers, **kwargs)
+            assert resp.status_code == 403, f"Expected 403 for {label} IngestToken on {method} {path}, got {resp.status_code}"
+
+        # Positive control: token succeeds on allowed ingest write route
+        pos = client.post(
+            "/api/v1/events/ingest",
+            headers=ingest_headers,
+            json={
+                "event_id": f"evt-audit-pos-{label}",
+                "tenant_id": TENANT_A,
+                "asset_id": "ssh-audit-a1",
+                "source_service": "ssh",
+                "source_ip": "203.0.113.5",
+                "event_type": "login_failed",
+                "severity": "low",
+                "status": "failed",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        assert pos.status_code == 201, f"Expected 201 positive control for {label} IngestToken, got {pos.status_code}"
+
+    # Scoped drishti_ing_* token MUST be rejected with 403 if passed via X-API-Key or Bearer (never echoed)
     for configured in (SYNTHETIC_ADMIN_KEY, ""):
         monkeypatch.setattr(settings, "BACKEND_API_KEY", configured)
-        r_api_key = client.get("/api/dashboard/stats", headers={"X-API-Key": raw_ingest_tok})
+        r_api_key = client.get("/api/dashboard/stats", headers={"X-API-Key": raw_rl_tok})
         assert r_api_key.status_code == 403, f"Expected 403 for drishti_ing_ in X-API-Key (key={configured!r})"
+        assert raw_rl_tok not in r_api_key.text
         r_bearer = client.get(
             "/api/dashboard/stats",
-            headers={"Authorization": f"Bearer {raw_ingest_tok}"},
+            headers={"Authorization": f"Bearer {raw_rl_tok}"},
         )
         assert r_bearer.status_code == 403, f"Expected 403 for drishti_ing_ in Bearer (key={configured!r})"
+        assert raw_rl_tok not in r_bearer.text
 
 
 def test_feed_token_blocklist_allowed_and_all_other_routes_forbidden(
@@ -213,21 +268,30 @@ def test_feed_token_blocklist_allowed_and_all_other_routes_forbidden(
             *[("GET", p) for p in _intelligence_get_paths()],
             ("GET", "/api/v1/incidents"),
             ("GET", "/api/v1/threat-intel/snippets"),
+            ("POST", "/api/v1/events/ingest"),
         ]
         for method, path in forbidden_calls:
-            kwargs = {"json": {"status": "acknowledged"}} if method == "PATCH" else {}
+            kwargs = (
+                {"json": {"status": "acknowledged"}}
+                if method == "PATCH"
+                else {"json": {"event_id": "evt-feed-blocked"}}
+                if method == "POST"
+                else {}
+            )
             resp = client.request(method, path, headers=hdrs, **kwargs)
             assert resp.status_code == 403, f"Expected 403 for FeedToken on {method} {path}, got {resp.status_code}"
 
-    # Passing drishti_edl_* in X-API-Key must NEVER satisfy verify_service_api_key (even when key unset)
+    # Passing drishti_edl_* in X-API-Key or Bearer must NEVER satisfy verify_service_api_key (even when key unset)
     for configured in (SYNTHETIC_ADMIN_KEY, ""):
         monkeypatch.setattr(settings, "BACKEND_API_KEY", configured)
         r_key = client.get("/api/dashboard/stats", headers={"X-API-Key": raw_feed_tok})
         assert r_key.status_code == 403, f"Expected 403 for drishti_edl_ in X-API-Key (key={configured!r})"
+        assert raw_feed_tok not in r_key.text
         r_blk_via_key = client.get("/api/v1/threat-intel/blocklist", headers={"X-API-Key": raw_feed_tok})
         assert r_blk_via_key.status_code == 403, (
             f"Expected 403 for drishti_edl_ in X-API-Key on blocklist (key={configured!r})"
         )
+        assert raw_feed_tok not in r_blk_via_key.text
 
 
 def test_alerts_and_intelligence_cross_tenant_isolation(
@@ -235,7 +299,7 @@ def test_alerts_and_intelligence_cross_tenant_isolation(
     test_db: Session,
     monkeypatch,
 ):
-    """Tenant A cannot read, aggregate, or PATCH Tenant B's alerts or intelligence records."""
+    """Tenant A cannot read, aggregate, or PATCH Tenant B's alerts or intelligence records (404 on cross-tenant)."""
     monkeypatch.setattr(settings, "BACKEND_API_KEY", SYNTHETIC_ADMIN_KEY)
     ensure_tenant(test_db, TENANT_A, name="Audit Tenant A")
     ensure_tenant(test_db, TENANT_B, name="Audit Tenant B")
@@ -313,16 +377,25 @@ def test_alerts_and_intelligence_cross_tenant_isolation(
         ids_a = [a["alert_id"] for a in list_a.json()["items"]]
         assert ids_a == ["alt-audit-a1"]
 
-        # Direct GET and PATCH against Tenant B's alert are rejected (403)
+        # Direct GET and PATCH against Tenant B's alert return 404 (not 403) so existence is not leaked
         get_cross = client.get("/api/alerts/alt-audit-b1", headers=hdr_a)
-        assert get_cross.status_code in (403, 404)
+        assert get_cross.status_code == 404
         patch_cross = client.patch(
             "/api/alerts/alt-audit-b1",
             headers=hdr_a,
             json={"status": "resolved"},
         )
-        assert patch_cross.status_code in (403, 404)
+        assert patch_cross.status_code == 404
         assert client.get("/api/alerts/alt-audit-b1", headers=hdr_b).json()["status"] == "new"
+
+        # Same-tenant PATCH succeeds
+        patch_ok = client.patch(
+            "/api/alerts/alt-audit-a1",
+            headers=hdr_a,
+            json={"status": "acknowledged"},
+        )
+        assert patch_ok.status_code == 200
+        assert patch_ok.json()["status"] == "acknowledged"
 
         # Intelligence overview/narrative/timeline/sequences/mitre never leak Tenant B
         ov_a = client.get("/api/intelligence/overview", headers=hdr_a)

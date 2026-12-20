@@ -6,7 +6,7 @@ import json
 import os
 import time
 from typing import Any, Dict, Optional
-from fastapi import HTTPException, Security, status
+from fastapi import HTTPException, Security, WebSocket, WebSocketException, status
 from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
 from backend.app.core.config import settings
 from backend.app.core.exceptions import (
@@ -61,6 +61,45 @@ def verify_service_api_key(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing service API key",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+    return True
+
+
+def verify_ws_api_key(websocket: WebSocket) -> bool:
+    """Verifies WebSocket connections using BACKEND_API_KEY (header, Bearer, or ?api_key=).
+
+    Scoped ingest/feed tokens (drishti_ing_*, drishti_edl_*) are always rejected with WS 1008
+    even if BACKEND_API_KEY is unset. When BACKEND_API_KEY is unset/empty, non-scoped connections
+    remain permitted for local dev/testing (matching verify_service_api_key).
+    """
+    provided_key: Optional[str] = None
+    header_key = websocket.headers.get("x-api-key")
+    auth_header = websocket.headers.get("authorization", "")
+    query_key = websocket.query_params.get("api_key")
+
+    if header_key and header_key.strip():
+        provided_key = header_key.strip()
+    elif auth_header.lower().startswith("bearer "):
+        candidate = auth_header.split(" ", 1)[1].strip()
+        if candidate:
+            provided_key = candidate
+    elif query_key and query_key.strip():
+        provided_key = query_key.strip()
+
+    if provided_key and provided_key.startswith(_SCOPED_TOKEN_PREFIXES):
+        raise WebSocketException(
+            code=status.WS_1008_POLICY_VIOLATION,
+            reason="Scoped ingest or feed tokens cannot access WebSocket telemetry",
+        )
+
+    configured_key = settings.BACKEND_API_KEY
+    if not configured_key:
+        return True
+
+    if not provided_key or not hmac.compare_digest(provided_key, configured_key):
+        raise WebSocketException(
+            code=status.WS_1008_POLICY_VIOLATION,
+            reason="Invalid or missing service API key",
         )
     return True
 

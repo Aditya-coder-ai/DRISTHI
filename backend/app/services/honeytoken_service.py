@@ -27,6 +27,23 @@ class HoneytokenService:
     """Manages full lifecycle of deceptive honeytokens with tenant isolation."""
 
     MAX_MASKED_TOKEN_LENGTH = 512
+    MAX_NAME_LENGTH = 128
+    ROTATED_SUFFIX = " (Rotated)"
+
+    @classmethod
+    def build_rotated_name(cls, current_name: str) -> str:
+        """Produces a <=128-char name ending with exactly one ' (Rotated)' suffix."""
+        base = (current_name or "").strip()
+        while base.endswith(cls.ROTATED_SUFFIX):
+            base = base[: -len(cls.ROTATED_SUFFIX)].rstrip()
+        if not base:
+            base = "Token"
+        max_base_len = cls.MAX_NAME_LENGTH - len(cls.ROTATED_SUFFIX)
+        if len(base) > max_base_len:
+            base = base[:max_base_len].rstrip()
+        if not base:
+            base = "Token"
+        return f"{base}{cls.ROTATED_SUFFIX}"
 
     def __init__(self, db: Session, tenant_id: str):
         self.db = db
@@ -305,8 +322,9 @@ class HoneytokenService:
         if not token:
             raise ValueError(f"Honeytoken '{token_id}' not found")
 
-        # 1. Generate new replacement token
-        raw_creds, secret, masked = self.generate_credentials(token.token_type, f"{token.name} (Rotated)")
+        # 1. Generate new replacement token with bounded, idempotent rotation suffix
+        rotated_name = self.build_rotated_name(token.name)
+        raw_creds, secret, masked = self.generate_credentials(token.token_type, rotated_name)
         token_hash = self.hash_token(secret)
         new_token_id = f"htk-{token.token_type[:3]}-{uuid.uuid4().hex[:10]}"
 
@@ -316,7 +334,7 @@ class HoneytokenService:
             tenant_id=self.tenant_id,
             asset_id=token.asset_id,
             token_type=token.token_type,
-            name=f"{token.name} (Rotated)",
+            name=rotated_name,
             description=token.description,
             token_value_masked=masked,
             token_hash=token_hash,

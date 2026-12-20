@@ -65,3 +65,87 @@ def test_ingest_api_key_authentication(client, sample_ssh_event, monkeypatch):
     res_bearer = client.post("/api/events", json=sample_ssh_event, headers={"Authorization": "Bearer secret-token-xyz"})
     assert res_bearer.status_code == 201
 
+
+def test_ingest_empty_batch_preserves_201(client):
+    res = client.post("/api/events", json=[])
+    assert res.status_code == 201
+    data = res.json()
+    assert data["status"] == "success"
+    assert data["processed"] == 0
+    assert data["persisted"] == 0
+    assert data["duplicates_skipped"] == 0
+    assert data["errors"] == []
+
+
+def test_ingest_mixed_batch_returns_207_and_persists_valid_items(
+    client,
+    test_db,
+    sample_ssh_event,
+    sample_ftp_event,
+):
+    from backend.app.models.event import AttackEvent
+
+    ev1 = {**sample_ssh_event, "event_id": "mix-valid-1"}
+    bad = {"event_id": "mix-bad-mid", "source_port": "not-a-port"}
+    ev2 = {**sample_ftp_event, "event_id": "mix-valid-2"}
+
+    res = client.post("/api/events", json=[ev1, bad, ev2])
+    assert res.status_code == 207
+    data = res.json()
+    assert data["status"] == "partial_success"
+    assert data["processed"] == 3
+    assert data["persisted"] == 2
+    assert len(data["errors"]) == 1
+
+    persisted_ids = {row[0] for row in test_db.query(AttackEvent.event_id).all()}
+    assert persisted_ids == {"mix-valid-1", "mix-valid-2"}
+
+
+def test_ingest_total_failure_returns_422_and_persists_nothing(client, test_db):
+    from backend.app.models.event import AttackEvent
+
+    res = client.post("/api/events", json=["not-an-object", {"source_port": "not-a-port"}])
+    assert res.status_code == 422
+    data = res.json()
+    assert data["status"] == "failed"
+    assert data["persisted"] == 0
+    assert len(data["errors"]) == 2
+    assert test_db.query(AttackEvent).count() == 0
+
+
+def test_ingest_mid_batch_db_error_rolls_back_savepoint_only(
+    client,
+    test_db,
+    sample_ssh_event,
+    sample_ftp_event,
+    sample_canary_event,
+    monkeypatch,
+):
+    from backend.app.models.event import AttackEvent
+    from backend.app.services.mitre_service import MitreService
+
+    orig_classify = MitreService.classify_event
+
+    def flaky_classify(event_create):
+        if event_create.event_id == "sp-fail-mid":
+            raise RuntimeError("SELECT secret_internal_sql_marker FROM hidden_table")
+        return orig_classify(event_create)
+
+    monkeypatch.setattr(MitreService, "classify_event", staticmethod(flaky_classify))
+
+    ev1 = {**sample_ssh_event, "event_id": "sp-ok-1"}
+    ev2 = {**sample_ftp_event, "event_id": "sp-fail-mid"}
+    ev3 = {**sample_canary_event, "event_id": "sp-ok-3"}
+
+    res = client.post("/api/events", json=[ev1, ev2, ev3])
+    assert res.status_code == 207
+    data = res.json()
+    assert data["status"] == "partial_success"
+    assert data["persisted"] == 2
+    assert len(data["errors"]) == 1
+    assert "secret_internal_sql_marker" not in data["errors"][0]
+    assert "hidden_table" not in data["errors"][0]
+
+    persisted_ids = {row[0] for row in test_db.query(AttackEvent.event_id).all()}
+    assert persisted_ids == {"sp-ok-1", "sp-ok-3"}
+

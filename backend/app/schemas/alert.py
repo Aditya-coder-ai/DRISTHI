@@ -1,7 +1,7 @@
 """Pydantic schemas for Security Alerts (Person 3)."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -29,9 +29,12 @@ class SecurityAlertCreate(SecurityAlertBase):
     tenant_id: str = "tenant-apex-001"
 
 
+AlertStatusLiteral = Literal["new", "acknowledged", "investigating", "resolved"]
+
+
 class SecurityAlertUpdate(BaseModel):
-    status: Optional[str] = None
-    summary: Optional[str] = None
+    status: Optional[AlertStatusLiteral] = None
+    summary: Optional[str] = Field(None, max_length=512)
     recommended_actions: Optional[List[str]] = None
 
 

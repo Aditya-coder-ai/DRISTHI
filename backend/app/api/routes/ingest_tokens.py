@@ -1,6 +1,6 @@
 """Write-Only Ingest Token, v1 Collector Ingest, and Persona Bundle API endpoints (/api/v1)."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from backend.app.api.deps import (
@@ -9,6 +9,7 @@ from backend.app.api.deps import (
     get_ingestion_service,
     get_tenant_data_access,
 )
+from backend.app.api.routes.ingestion import ingestion_http_status
 from backend.app.core.exceptions import CrossTenantAccessDeniedException, ResourceNotFoundException
 from backend.app.core.ingest_auth import verify_ingest_or_service_api_key
 from backend.app.core.security import verify_service_api_key
@@ -87,6 +88,7 @@ def revoke_ingest_token(
 )
 async def ingest_events_v1(
     request: Request,
+    response: Response,
     ingestion_service: IngestionService = Depends(get_ingestion_service),
     _authorized: bool = Depends(verify_ingest_or_service_api_key),
 ):
@@ -139,7 +141,9 @@ async def ingest_events_v1(
 
         payload = sanitized_items if isinstance(payload, list) else sanitized_items[0]
 
-    return ingestion_service.ingest_payload(payload)
+    result = ingestion_service.ingest_payload(payload)
+    response.status_code = ingestion_http_status(result)
+    return result
 
 
 @router.post(

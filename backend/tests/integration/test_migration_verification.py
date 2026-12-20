@@ -300,3 +300,135 @@ def test_alembic_multi_tenant_migration_clean_backfill():
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_0017_security_alerts_tenant_fk_cascade_and_indexes():
+    """Verify 0017 adds fk_security_alerts_tenant_id (ON DELETE CASCADE), preserves indexes, and reverses cleanly."""
+    temp_dir = tempfile.mkdtemp()
+    db_path = Path(temp_dir) / "fk_0017_test.db"
+    db_url = f"sqlite:///{db_path}"
+
+    backend_dir = Path(__file__).resolve().parent.parent.parent
+    project_root = backend_dir.parent
+    alembic_cfg = Config(str(project_root / "alembic.ini"))
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+
+    expected_indexes = {
+        "ix_security_alerts_alert_id",
+        "ix_security_alerts_tenant_id",
+        "ix_security_alerts_threat_category",
+        "ix_security_alerts_severity",
+        "ix_security_alerts_status",
+        "ix_security_alerts_source_ip",
+        "ix_security_alerts_asset_id",
+        "ix_security_alerts_session_id",
+        "ix_security_alerts_attacker_id",
+        "ix_alerts_tenant_severity_time",
+        "ix_alerts_tenant_source_ip",
+        "ix_alerts_tenant_status",
+    }
+
+    try:
+        # base -> head
+        command.upgrade(alembic_cfg, "head")
+        engine = create_engine(db_url)
+
+        with engine.connect() as conn:
+            fks = inspect(conn).get_foreign_keys("security_alerts")
+            tenant_fk = next(
+                (fk for fk in fks if fk.get("constrained_columns") == ["tenant_id"]),
+                None,
+            )
+            assert tenant_fk is not None, f"Missing tenant FK on security_alerts: {fks}"
+            assert tenant_fk.get("referred_table") == "tenants"
+            assert tenant_fk.get("referred_columns") == ["tenant_id"]
+            assert (tenant_fk.get("options") or {}).get("ondelete", "").upper() == "CASCADE"
+
+            idx_names = {idx["name"] for idx in inspect(conn).get_indexes("security_alerts")}
+            assert expected_indexes.issubset(idx_names), f"Missing indexes after 0017: {expected_indexes - idx_names}"
+
+        # Verify ON DELETE CASCADE under SQLite PRAGMA foreign_keys=ON
+        with engine.begin() as conn:
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+            conn.execute(
+                text(
+                    "INSERT INTO tenants (tenant_id, name, is_active) "
+                    "VALUES ('tenant-fk-001', 'FK Cascade Test', TRUE)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO security_alerts ("
+                    "alert_id, tenant_id, title, threat_category, severity, risk_score, confidence, "
+                    "description, related_event_ids, mitre_techniques, evidence, recommended_actions, "
+                    "status, created_at, updated_at"
+                    ") VALUES ("
+                    "'alt-fk-001', 'tenant-fk-001', 'Cascade Check', 'SSH', 'low', 10.0, 1.0, "
+                    "'Test cascade', '[]', '[]', '{}', '[]', 'new', "
+                    "'2026-12-20 00:00:00', '2026-12-20 00:00:00'"
+                    ")"
+                )
+            )
+            assert conn.execute(text("SELECT COUNT(*) FROM security_alerts WHERE alert_id='alt-fk-001'")).scalar() == 1
+            conn.execute(text("DELETE FROM tenants WHERE tenant_id = 'tenant-fk-001'"))
+            assert conn.execute(text("SELECT COUNT(*) FROM security_alerts WHERE alert_id='alt-fk-001'")).scalar() == 0
+
+        # head -> 0016 -> head roundtrip (dispose pooled SQLite connections across DDL)
+        engine.dispose()
+        command.downgrade(alembic_cfg, "0016_security_alerts")
+        with engine.connect() as conn:
+            fks_down = inspect(conn).get_foreign_keys("security_alerts")
+            assert not any(fk.get("constrained_columns") == ["tenant_id"] for fk in fks_down)
+            idx_down = {idx["name"] for idx in inspect(conn).get_indexes("security_alerts")}
+            assert expected_indexes.issubset(idx_down)
+
+        engine.dispose()
+        command.upgrade(alembic_cfg, "head")
+        with engine.connect() as conn:
+            fks_up = inspect(conn).get_foreign_keys("security_alerts")
+            assert any(fk.get("constrained_columns") == ["tenant_id"] for fk in fks_up)
+        engine.dispose()
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_0017_orphan_preflight_fails_loudly_without_deleting_rows():
+    """Verify 0017 refuses to migrate when orphan security_alerts rows exist."""
+    temp_dir = tempfile.mkdtemp()
+    db_path = Path(temp_dir) / "fk_0017_orphan.db"
+    db_url = f"sqlite:///{db_path}"
+
+    backend_dir = Path(__file__).resolve().parent.parent.parent
+    project_root = backend_dir.parent
+    alembic_cfg = Config(str(project_root / "alembic.ini"))
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+
+    try:
+        command.upgrade(alembic_cfg, "0016_security_alerts")
+        engine = create_engine(db_url)
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO security_alerts ("
+                    "alert_id, tenant_id, title, threat_category, severity, risk_score, confidence, "
+                    "description, related_event_ids, mitre_techniques, evidence, recommended_actions, "
+                    "status, created_at, updated_at"
+                    ") VALUES ("
+                    "'alt-orphan-1', 'missing-tenant-xyz', 'Orphan Alert', 'SSH', 'low', 10.0, 1.0, "
+                    "'Orphan row', '[]', '[]', '{}', '[]', 'new', "
+                    "'2026-12-20 00:00:00', '2026-12-20 00:00:00'"
+                    ")"
+                )
+            )
+
+        with pytest.raises(RuntimeError, match=r"1 orphan row"):
+            command.upgrade(alembic_cfg, "head")
+
+        # Orphan row must NOT have been silently deleted
+        with engine.connect() as conn:
+            cnt = conn.execute(text("SELECT COUNT(*) FROM security_alerts WHERE alert_id='alt-orphan-1'")).scalar()
+            assert cnt == 1
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)

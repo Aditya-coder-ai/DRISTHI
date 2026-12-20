@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from sqlalchemy import Column, String, Integer, Float, Text, DateTime, Index, JSON
+from sqlalchemy import Column, String, Integer, Float, Text, DateTime, ForeignKey, Index, JSON
 from sqlalchemy.dialects import postgresql
 from backend.app.database.base import Base
 
@@ -13,7 +13,13 @@ class SecurityAlert(Base):
     __tablename__ = "security_alerts"
 
     alert_id = Column(String(64), primary_key=True, index=True)
-    tenant_id = Column(String(64), nullable=False, default="tenant-apex-001", index=True)
+    tenant_id = Column(
+        String(64),
+        ForeignKey("tenants.tenant_id", ondelete="CASCADE", name="fk_security_alerts_tenant_id"),
+        nullable=False,
+        default="tenant-apex-001",
+        index=True,
+    )
     title = Column(String(256), nullable=False)
     threat_category = Column(String(64), nullable=False, index=True)
     severity = Column(String(16), nullable=False, default="low", index=True)  # low, medium, high, critical

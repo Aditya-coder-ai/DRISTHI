@@ -177,6 +177,24 @@ def load_cached_v2_artifact(artifact_path: Optional[str] = None) -> Optional[Ada
         return None
 
 
+def _bounded_bait_name(prefix: str, body: str, suffix: str = "", max_len: int = 128) -> str:
+    """Bounds RL-generated honeytoken names to <=128 Unicode characters without blank output."""
+    clean_prefix = (prefix or "").strip()
+    clean_suffix = (suffix or "").strip()
+    clean_body = (body or "").strip() or "bait"
+
+    parts_overhead = len(clean_prefix) + len(clean_suffix)
+    spaces = (1 if clean_prefix else 0) + (1 if clean_suffix else 0)
+    budget = max_len - parts_overhead - spaces
+    if budget <= 0:
+        combined = " ".join(p for p in (clean_prefix, clean_suffix) if p).strip()
+        return combined[:max_len].strip() or "RL Bait"
+
+    truncated_body = clean_body[:budget].rstrip() or "bait"[:budget]
+    name = " ".join(p for p in (clean_prefix, truncated_body, clean_suffix) if p).strip()
+    return name[:max_len].strip() or "RL Bait"
+
+
 class RLService:
     """Strictly tenant-scoped RL decisioning, guardrail enforcement, feedback, and audit service."""
 
@@ -636,7 +654,7 @@ class RLService:
                     req = HoneytokenGenerateRequest(
                         asset_id=source_asset.asset_id,
                         token_type=token_type,
-                        name=f"RL Lure {filename} ({decision_id[-6:]})",
+                        name=_bounded_bait_name("RL Lure", filename, f"({decision_id[-6:]})"),
                         description="Auto-provisioned canary lure via RL adaptive deception engine",
                         metadata={
                             "filename": filename,
@@ -688,7 +706,11 @@ class RLService:
                         description="Cross-service bait surfaced by RL adaptive deception engine",
                         generate_honeytoken=BreadcrumbHoneytokenGenerateSpec(
                             token_type=bc_token_type,
-                            name=f"RL Bait {source_asset.asset_id}->{target_asset.asset_id} ({decision_id[-6:]})",
+                            name=_bounded_bait_name(
+                                "RL Bait",
+                                f"{source_asset.asset_id}->{target_asset.asset_id}",
+                                f"({decision_id[-6:]})",
+                            ),
                             metadata={
                                 "planted_by": "rl_engine",
                                 "decision_id": decision_id,

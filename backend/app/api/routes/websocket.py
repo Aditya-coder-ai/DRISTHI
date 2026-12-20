@@ -1,11 +1,12 @@
 """WebSocket router for live event streaming."""
 
 from typing import Optional
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from backend.app.core.logging import logger
+from backend.app.core.security import verify_ws_api_key
 from backend.app.websocket.manager import ws_manager
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_ws_api_key)])
 
 
 @router.websocket("/ws/events")
