@@ -3,10 +3,11 @@
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from backend.app.api.deps import get_tenant_service
+from backend.app.core.security import verify_service_api_key
 from backend.app.schemas.tenant import TenantCreate, TenantResponse, TenantUpdate
 from backend.app.services.tenant_service import TenantService
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_service_api_key)])
 
 
 @router.post(

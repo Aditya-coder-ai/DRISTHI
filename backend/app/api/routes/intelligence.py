@@ -9,6 +9,7 @@ from backend.app.api.deps import (
     get_db,
     get_threat_orchestrator,
 )
+from backend.app.core.security import verify_service_api_key
 from backend.app.schemas.intelligence import (
     AttackerNarrativeResponse,
     AttackerTimelineResponse,
@@ -19,7 +20,7 @@ from backend.app.schemas.intelligence import (
 )
 from backend.app.threat_intelligence.orchestrator import ThreatIntelligenceOrchestrator
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_service_api_key)])
 
 
 @router.get("/intelligence/overview", response_model=ThreatOverviewResponse, summary="Get high-level threat intelligence overview")

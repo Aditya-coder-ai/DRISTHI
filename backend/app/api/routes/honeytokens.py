@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from backend.app.api.deps import get_tenant_data_access, get_honeytoken_service
 from backend.app.core.exceptions import CrossTenantAccessDeniedException
+from backend.app.core.security import verify_service_api_key
 from backend.app.schemas.honeytoken import (
     HoneytokenCreate,
     HoneytokenGenerateRequest,
@@ -18,7 +19,7 @@ from backend.app.schemas.honeytoken import (
 from backend.app.services.honeytoken_service import HoneytokenService
 from backend.app.services.tenant_data_access import TenantDataAccess
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_service_api_key)])
 
 
 @router.post(

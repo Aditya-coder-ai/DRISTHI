@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from backend.app.api.deps import get_tenant_data_access
 from backend.app.core.exceptions import CrossTenantAccessDeniedException
 from backend.app.core.logging import logger
-from backend.app.core.security import sanitize_credentials
+from backend.app.core.security import sanitize_credentials, verify_service_api_key
 from backend.app.schemas.incident import (
     AlertTier,
     IncidentDetailResponse,
@@ -19,7 +19,7 @@ from backend.app.schemas.incident import (
 from backend.app.services.tenant_data_access import TenantDataAccess
 from backend.app.websocket.manager import ws_manager
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_service_api_key)])
 
 
 @router.get(

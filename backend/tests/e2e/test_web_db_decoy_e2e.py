@@ -78,7 +78,7 @@ def test_web_portal_decoy_e2e_redaction_mitre_and_dashboard(client, test_db, mon
     assert resp.json()["persisted"] == 2
 
     # Check API listing and strict password redaction
-    list_resp = client.get("/api/events?service=web")
+    list_resp = client.get("/api/events?service=web", headers=_auth_headers())
     assert list_resp.status_code == 200
     items = list_resp.json()["items"]
     assert len(items) == 2
@@ -96,7 +96,7 @@ def test_web_portal_decoy_e2e_redaction_mitre_and_dashboard(client, test_db, mon
     assert len(mappings) >= 1
 
     # Check dashboard stats & recent_events
-    stats = client.get("/api/dashboard/stats").json()
+    stats = client.get("/api/dashboard/stats", headers=_auth_headers()).json()
     assert stats["total_events"] == 2
     assert stats["unique_attackers"] == 1
     assert any(s["service"] == "web" and s["count"] == 2 for s in stats["top_targeted_services"])
@@ -172,7 +172,7 @@ def test_database_decoy_postgres_and_mysql_e2e(client, test_db, monkeypatch):
     assert session.event_count == 3
     assert session.services_accessed == ["database"]
 
-    svcs = client.get("/api/dashboard/services").json()["services"]
+    svcs = client.get("/api/dashboard/services", headers=_auth_headers()).json()["services"]
     db_entry = next(s for s in svcs if s["service"] == "database")
     assert db_entry["total_events"] == 3
 
@@ -254,7 +254,7 @@ def test_cross_service_attacker_correlation_and_dedup_e2e(client, test_db, monke
     assert profile.total_events == 4
     assert set(profile.services_targeted) == {"ssh", "ftp", "web", "database"}
 
-    stats = client.get("/api/dashboard/stats").json()
+    stats = client.get("/api/dashboard/stats", headers=_auth_headers()).json()
     assert stats["total_events"] == 4
     assert stats["unique_attackers"] == 1
     assert {s["service"] for s in stats["top_targeted_services"]} == {"ssh", "ftp", "web", "database"}

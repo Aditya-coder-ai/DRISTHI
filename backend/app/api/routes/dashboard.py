@@ -3,6 +3,7 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from backend.app.api.deps import get_analytics_service
+from backend.app.core.security import verify_service_api_key
 from backend.app.schemas.dashboard import (
     DashboardStatsResponse,
     TimelineResponse,
@@ -10,7 +11,7 @@ from backend.app.schemas.dashboard import (
 )
 from backend.app.services.analytics_service import AnalyticsService
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_service_api_key)])
 
 
 @router.get("/dashboard/stats", response_model=DashboardStatsResponse, summary="Live aggregated statistics for the dashboard")

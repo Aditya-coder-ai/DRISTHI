@@ -19,6 +19,8 @@ from backend.app.core.logging import logger
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 bearer_scheme = HTTPBearer(auto_error=False)
 
+_SCOPED_TOKEN_PREFIXES = ("drishti_ing_", "drishti_edl_")
+
 _STRIPE_SECRET_PLACEHOLDERS = {
     "your_stripe_webhook_secret",
     "changeme",
@@ -32,19 +34,27 @@ def verify_service_api_key(
     bearer_token: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
 ) -> bool:
     """Verifies that the incoming request is authenticated with the configured BACKEND_API_KEY.
-    
-    If BACKEND_API_KEY is not configured or empty, requests are permitted (open for local dev/testing).
+
+    Scoped ingest/feed tokens (drishti_ing_*, drishti_edl_*) are always rejected with 403
+    even if BACKEND_API_KEY is unset.
+    If BACKEND_API_KEY is not configured or empty, non-scoped requests are permitted (local dev/testing).
     If BACKEND_API_KEY is set, one of X-API-Key or Bearer token must match.
     """
-    configured_key = settings.BACKEND_API_KEY
-    if not configured_key:
-        return True
-
     provided_key = None
     if header_key:
         provided_key = header_key.strip()
     elif bearer_token and bearer_token.credentials:
         provided_key = bearer_token.credentials.strip()
+
+    if provided_key and provided_key.startswith(_SCOPED_TOKEN_PREFIXES):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Scoped ingest or feed tokens cannot be used as a service API key",
+        )
+
+    configured_key = settings.BACKEND_API_KEY
+    if not configured_key:
+        return True
 
     if not provided_key or not hmac.compare_digest(provided_key, configured_key):
         raise HTTPException(

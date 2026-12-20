@@ -16,7 +16,7 @@ from backend.app.schemas.deployment import (
 )
 from backend.app.services.tenant_data_access import TenantDataAccess
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_service_api_key)])
 
 
 @router.post(

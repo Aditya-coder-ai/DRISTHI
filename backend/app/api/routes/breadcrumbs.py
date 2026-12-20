@@ -10,6 +10,7 @@ from backend.app.core.exceptions import (
     InvalidPayloadException,
     ResourceNotFoundException,
 )
+from backend.app.core.security import verify_service_api_key
 from backend.app.schemas.breadcrumb import (
     BreadcrumbCreate,
     BreadcrumbCreateResponse,
@@ -21,7 +22,7 @@ from backend.app.schemas.breadcrumb import (
 from backend.app.services.breadcrumb_service import BreadcrumbConflictError
 from backend.app.services.tenant_data_access import TenantDataAccess
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(verify_service_api_key)])
 
 
 @router.post(
