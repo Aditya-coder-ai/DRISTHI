@@ -21,7 +21,15 @@ function bundle(entry) {
 }
 
 const { LiveBridge, setStoredSession, getStoredSessionMeta } = await bundle('frontend/src/lib/liveBridge.ts');
-const { buildDeployCommand, initModals } = await bundle('frontend/src/components/modals.ts');
+const {
+  buildDeployCommand,
+  extractIngestTokenFromYaml,
+  initModals,
+  maskIngestToken,
+  matchPersonaForServices,
+  PERSONA_PRESETS,
+} = await bundle('frontend/src/components/modals.ts');
+const { SITE } = await bundle('frontend/src/config/content.ts');
 
 function makeEnv({ hostname = 'localhost', protocol = 'http:', host = '127.0.0.1:5173', session = {} } = {}) {
   const timers = [];
@@ -317,8 +325,11 @@ const jsonRes = (body, status = 200) => ({
   const deployForm = new FakeEl('form');
   const tierEl = new FakeEl('select'); tierEl.value = 'fabric';
   const tenantEl = new FakeEl('input'); tenantEl.value = 'tenant-apex-001';
+  const envEl = new FakeEl('input'); envEl.value = 'local-docker';
   const includeCoreEl = new FakeEl('input'); includeCoreEl.checked = true;
+  const includeRlEl = new FakeEl('input'); includeRlEl.checked = false;
   const errEl = new FakeEl('p');
+  const liveStatusEl = new FakeEl('p');
   const submitBtn = new FakeEl('button');
   const resultEl = new FakeEl('div'); resultEl.hidden = true;
   let switchBtn = new FakeEl('button'); switchBtn.dataset.switchModal = 'deploy';
@@ -339,8 +350,11 @@ const jsonRes = (body, status = 200) => ({
     '[data-deploy-form]': deployForm,
     '#deploy-tier': tierEl,
     '#deploy-tenant': tenantEl,
+    '#deploy-env': envEl,
     'input[name="include-core"]': includeCoreEl,
+    'input[name="include-rl-scopes"]': includeRlEl,
     '[data-deploy-err]': errEl,
+    '[data-deploy-live]': liveStatusEl,
     '[data-deploy-submit]': submitBtn,
     '[data-deploy-result]': resultEl,
   }[sel] ?? null);
@@ -399,4 +413,366 @@ const jsonRes = (body, status = 200) => ({
   assert.equal(resultEl.hidden, true, 'Stale timer callback must never mutate freshly reopened modal');
   closeBtn.dispatch('click');
   console.log('PASS 9: Modal cancels pending timer on close, guards stale callback, and preserves original lastFocus across switch');
+}
+
+// 10. Docs reference contains verified Phase 2-3 /api/v1/* routes and zero high-entropy/real secrets
+{
+  const allEndpoints = SITE.docsReference.categories.flatMap((c) => c.endpoints);
+  const paths = new Set(allEndpoints.map((e) => `${e.method} ${e.path}`));
+  const requiredRoutes = [
+    'GET /api/health',
+    'GET /api/dashboard/stats',
+    'WS /ws/events?tenant_id=<tenant>',
+    'POST /api/v1/events/ingest',
+    'GET /api/v1/incidents',
+    'GET /api/v1/incidents/{incident_id}',
+    'PATCH /api/v1/incidents/{incident_id}',
+    'GET /api/v1/breadcrumbs/graph',
+    'POST /api/v1/breadcrumbs',
+    'DELETE /api/v1/breadcrumbs/{link_id}',
+    'GET /api/v1/rl/policy',
+    'PATCH /api/v1/rl/policy',
+    'GET /api/v1/rl/decisions',
+    'POST /api/v1/rl/decide',
+    'POST /api/v1/rl/feedback',
+    'GET /api/v1/threat-intel/blocklist?format=text|json|stix',
+    'GET /api/v1/threat-intel/rules',
+    'POST /api/v1/threat-intel/feed-tokens',
+    'GET /api/v1/threat-intel/snippets',
+    'POST /api/v1/deployments/generate-bundle',
+    'POST /api/v1/tokens/ingest',
+  ];
+  for (const route of requiredRoutes) {
+    assert.ok(paths.has(route), `Missing verified route in docsReference: ${route}`);
+  }
+  assert.equal(SITE.docsReference.authMatrix.length, 3, 'Auth trust-boundary matrix must have 3 rows');
+  const serialized = JSON.stringify(SITE.docsReference);
+  assert.ok(!/(sk_live_|whsec_|ghp_|AKIA[0-9A-Z]{8,}|BEGIN [A-Z ]*PRIVATE KEY)/.test(serialized));
+  assert.ok(!/drishti_(ing|edl)_[A-Za-z0-9]{16,}/.test(serialized), 'Docs reference must never contain real/high-entropy tokens');
+  assert.ok(SITE.docsReference.edlSnippet.includes('<DRISHTI_FEED_TOKEN>'));
+  assert.ok(SITE.docsReference.edlSnippet.includes('203.0.113.50'));
+  console.log('PASS 10: Docs reference lists all verified Phase 2-3 routes and zero real/high-entropy secrets');
+}
+
+// 11. Persona presets map accurately to docker-compose.yml service names
+{
+  const byId = Object.fromEntries(PERSONA_PRESETS.map((p) => [p.id, p]));
+  assert.deepEqual(byId['legacy-staging-server'].services, ['ssh-honeypot', 'db-honeypot']);
+  assert.deepEqual(byId['corporate-file-drop'].services, ['ftp-honeypot', 'web-honeypot']);
+  assert.deepEqual(byId['full-decoy-stack'].services, ['ssh-honeypot', 'ftp-honeypot', 'web-honeypot', 'db-honeypot']);
+  assert.equal(matchPersonaForServices(['db-honeypot', 'ssh-honeypot']), 'legacy-staging-server');
+  assert.equal(matchPersonaForServices(['web-honeypot', 'ftp-honeypot']), 'corporate-file-drop');
+  assert.equal(matchPersonaForServices(['ssh-honeypot', 'web-honeypot']), 'custom');
+  assert.equal(matchPersonaForServices(['ssh-honeypot']), 'custom');
+  const sampleYaml = '    environment:\n      - DRISHTI_INGEST_TOKEN=drishti_ing_demo123456\n';
+  assert.equal(extractIngestTokenFromYaml(sampleYaml), 'drishti_ing_demo123456');
+  assert.equal(maskIngestToken('drishti_ing_demo123456'), 'drishti_ing_••••••••');
+  console.log('PASS 11: Persona presets, service matching, and token masking match docker-compose.yml');
+}
+
+// 12. LiveBridge.generateDeploymentBundle sends X-API-Key + X-Tenant-ID and handles 201/401/network/abort
+{
+  const env = makeEnv({ session: { drishti_api_key: 'demo-key-placeholder', drishti_tenant_id: 'acme-lab' } });
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url, method: init?.method, headers: init?.headers, body: init?.body });
+    if (url.endsWith('/api/v1/deployments/generate-bundle')) {
+      return jsonRes({
+        persona: 'legacy-staging-server',
+        environment: 'local-docker',
+        tenant_id: 'acme-lab',
+        bundle_id: 'abcd1234',
+        services: ['ssh-honeypot', 'db-honeypot', 'event-forwarder'],
+        asset_ids: ['ssh-abcd1234', 'db-abcd1234'],
+        ingest_token: {
+          id: 'tok-1',
+          tenant_id: 'acme-lab',
+          token_prefix: 'drishti_ing_',
+          scopes: ['events:write'],
+          status: 'active',
+        },
+        cli_command: 'docker compose -f docker-compose.legacy-staging-server.abcd1234.yml up -d',
+        docker_compose_filename: 'docker-compose.legacy-staging-server.abcd1234.yml',
+        docker_compose_yaml: 'services:\n  event-forwarder:\n    environment:\n      - DRISHTI_INGEST_TOKEN=drishti_ing_test001\n',
+        security_notes: ['Isolated internal network'],
+      }, 201);
+    }
+    return jsonRes({}, 404);
+  };
+  const bridge = new LiveBridge();
+  const okRes = await bridge.generateDeploymentBundle({
+    persona: 'legacy-staging-server',
+    environment: 'local-docker',
+    include_rl_scopes: false,
+  });
+  assert.equal(okRes.status, 'ok');
+  assert.equal(seen[0].method, 'POST');
+  assert.equal(seen[0].headers['X-API-Key'], 'demo-key-placeholder');
+  assert.equal(seen[0].headers['X-Tenant-ID'], 'acme-lab');
+  assert.deepEqual(JSON.parse(seen[0].body), {
+    persona: 'legacy-staging-server',
+    environment: 'local-docker',
+    include_rl_scopes: false,
+  });
+
+  // 401 -> auth_error
+  globalThis.fetch = async () => jsonRes({ detail: 'forbidden' }, 401);
+  const authRes = await bridge.generateDeploymentBundle({
+    persona: 'legacy-staging-server',
+    environment: 'local-docker',
+  });
+  assert.equal(authRes.status, 'auth_error');
+  assert.equal(authRes.httpStatus, 401);
+
+  // Network error -> error
+  globalThis.fetch = async () => { throw new Error('ECONNREFUSED'); };
+  const netRes = await bridge.generateDeploymentBundle({
+    persona: 'legacy-staging-server',
+    environment: 'local-docker',
+  });
+  assert.equal(netRes.status, 'error');
+
+  // Pre-aborted signal -> aborted (zero fetch call)
+  let calledAfterAbort = false;
+  globalThis.fetch = async () => { calledAfterAbort = true; return jsonRes({}); };
+  const ac = new AbortController();
+  ac.abort();
+  const abRes = await bridge.generateDeploymentBundle({
+    persona: 'legacy-staging-server',
+    environment: 'local-docker',
+  }, ac.signal);
+  assert.equal(abRes.status, 'aborted');
+  assert.equal(calledAfterAbort, false);
+  bridge.stop();
+  console.log('PASS 12: generateDeploymentBundle sends auth headers and handles 201/401/error/abort cleanly');
+}
+
+// 13. Deploy modal live bundle masks token, clears memory on close, handles 401/network fallback, and aborts in-flight requests
+{
+  makeEnv({ session: { drishti_api_key: 'demo-key-placeholder', drishti_tenant_id: 'acme-lab' } });
+
+  class MiniEl {
+    constructor(tag = 'div') {
+      this.tagName = tag;
+      this.hidden = false;
+      this.textContent = '';
+      this.value = '';
+      this.checked = false;
+      this.disabled = false;
+      this.dataset = {};
+      this.attrs = {};
+      this.listeners = new Map();
+      this.classList = {
+        set: new Set(),
+        add: (...c) => c.forEach((x) => this.classList.set.add(x)),
+        remove: (...c) => c.forEach((x) => this.classList.set.delete(x)),
+        toggle: (c, on) => (on ? this.classList.set.add(c) : this.classList.set.delete(c)),
+      };
+      this._html = '';
+    }
+    get innerHTML() { return this._html; }
+    set innerHTML(v) { this._html = v; }
+    addEventListener(ev, fn) {
+      const list = this.listeners.get(ev) || [];
+      list.push(fn);
+      this.listeners.set(ev, list);
+    }
+    dispatch(ev, payload = {}) {
+      for (const fn of [...(this.listeners.get(ev) || [])]) {
+        fn({ preventDefault() {}, target: this, ...payload });
+      }
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    removeAttribute(k) { delete this.attrs[k]; }
+    focus() { globalThis.document.activeElement = this; }
+    querySelector(sel) { return this._query?.(sel) ?? null; }
+    querySelectorAll(sel) { return this._queryAll?.(sel) ?? []; }
+  }
+
+  globalThis.HTMLElement = MiniEl;
+  const backdrop = new MiniEl('div'); backdrop.hidden = true;
+  const dialog = new MiniEl('div');
+  const kicker = new MiniEl('p');
+  const title = new MiniEl('h3');
+  const body = new MiniEl('div');
+  const closeBtn = new MiniEl('button');
+
+  const form = new MiniEl('form');
+  const tierEl = new MiniEl('select'); tierEl.value = 'fabric';
+  const tenantEl = new MiniEl('input'); tenantEl.value = 'acme-lab';
+  const envEl = new MiniEl('input'); envEl.value = 'local-docker';
+  const includeCoreEl = new MiniEl('input'); includeCoreEl.checked = true;
+  const includeRlEl = new MiniEl('input'); includeRlEl.checked = false;
+  const errEl = new MiniEl('p');
+  const liveStatusEl = new MiniEl('p');
+  const submitBtn = new MiniEl('button');
+  const resultEl = new MiniEl('div'); resultEl.hidden = true;
+  const tokenValEl = new MiniEl('code');
+  const toggleTokenBtn = new MiniEl('button');
+  const svc1 = new MiniEl('input'); svc1.value = 'ssh-honeypot'; svc1.checked = true;
+  const svc2 = new MiniEl('input'); svc2.value = 'db-honeypot'; svc2.checked = true;
+
+  body._query = (sel) => ({
+    '[data-deploy-form]': form,
+    '#deploy-tier': tierEl,
+    '#deploy-tenant': tenantEl,
+    '#deploy-env': envEl,
+    'input[name="include-core"]': includeCoreEl,
+    'input[name="include-rl-scopes"]': includeRlEl,
+    '[data-deploy-err]': errEl,
+    '[data-deploy-live]': liveStatusEl,
+    '[data-deploy-submit]': submitBtn,
+    '[data-deploy-result]': resultEl,
+    '[data-token-value]': tokenValEl,
+  }[sel] ?? null);
+  body._queryAll = (sel) => {
+    if (sel === 'input[name="svc"]:checked') return [svc1, svc2];
+    if (sel === 'input[name="svc"]') return [svc1, svc2];
+    return [];
+  };
+  resultEl._query = (sel) => ({
+    '[data-token-value]': tokenValEl,
+    '[data-toggle-token]': toggleTokenBtn,
+  }[sel] ?? null);
+
+  globalThis.window.matchMedia = () => ({ matches: false });
+  globalThis.document.body = new MiniEl('body');
+  globalThis.document.activeElement = new MiniEl('button');
+  const docMap = {
+    '[data-modal-backdrop]': backdrop,
+    '[data-modal]': dialog,
+    '[data-modal-kicker]': kicker,
+    '[data-modal-title]': title,
+    '[data-modal-body]': body,
+    '[data-modal-close]': closeBtn,
+  };
+  globalThis.document.querySelector = (sel) => docMap[sel] ?? null;
+
+  const syntheticRaw = 'drishti_ing_fake0001';
+  let mode = 'ok';
+  let lastSignal = null;
+  let resolveDeferred = null;
+
+  const open = initModals({
+    getState: () => ({ mode: 'live', hostLabel: 'localhost:8000', tenantId: 'acme-lab' }),
+    getTargetHostLabel: () => 'localhost:8000',
+    restart: async () => ({ status: 'unreachable', hostLabel: 'localhost:8000', tenantId: 'acme-lab', staticHost: false }),
+    disconnectToDemo() {},
+    generateDeploymentBundle: async (payload, signal) => {
+      lastSignal = signal;
+      assert.equal(payload.persona, 'legacy-staging-server');
+      assert.equal(payload.environment, 'local-docker');
+      if (mode === 'deferred') {
+        return new Promise((resolve) => { resolveDeferred = resolve; });
+      }
+      if (mode === 'auth_error') return { status: 'auth_error', httpStatus: 401 };
+      if (mode === 'error') return { status: 'error', httpStatus: 503 };
+      return {
+        status: 'ok',
+        data: {
+          persona: 'legacy-staging-server',
+          environment: 'local-docker',
+          tenant_id: 'acme-lab',
+          bundle_id: 'b999',
+          services: ['ssh-honeypot', 'db-honeypot', 'event-forwarder'],
+          asset_ids: ['ssh-b999', 'db-b999'],
+          ingest_token: { id: 't1', tenant_id: 'acme-lab', token_prefix: 'drishti_ing_', scopes: ['events:write'], status: 'active' },
+          cli_command: 'docker compose -f docker-compose.legacy-staging-server.b999.yml up -d',
+          docker_compose_filename: 'docker-compose.legacy-staging-server.b999.yml',
+          docker_compose_yaml: `services:\n  event-forwarder:\n    environment:\n      - DRISHTI_INGEST_TOKEN=${syntheticRaw}\n`,
+          security_notes: ['Pre-seeded breadcrumb'],
+        },
+      };
+    },
+  });
+
+  // 13a: 201 masks token by default, reveal toggles it, close clears token text
+  open('deploy');
+  form.dispatch('submit');
+  await flush();
+  assert.equal(resultEl.hidden, false);
+  assert.ok(resultEl.innerHTML.includes('drishti_ing_••••••••'), 'Raw token must be masked by default');
+  assert.ok(!resultEl.innerHTML.includes(syntheticRaw), 'Raw token must NOT appear in rendered HTML');
+  toggleTokenBtn.dispatch('click');
+  assert.equal(tokenValEl.textContent, syntheticRaw, 'Reveal once shows raw token on explicit click');
+  closeBtn.dispatch('click');
+  assert.equal(tokenValEl.textContent, '', 'Closing modal must clear revealed token from DOM immediately');
+
+  // 13b: 401 shows inline error with signin switch link
+  mode = 'auth_error';
+  resultEl.hidden = true;
+  open('deploy');
+  form.dispatch('submit');
+  await flush();
+  assert.ok(errEl.innerHTML.includes('data-switch-modal="signin"'), '401 must link to Sign in modal');
+
+  // 13c: Network/5xx falls back gracefully to local Compose command
+  mode = 'error';
+  resultEl.hidden = true;
+  open('deploy');
+  form.dispatch('submit');
+  await flush();
+  assert.equal(resultEl.hidden, false);
+  assert.ok(resultEl.innerHTML.includes('Backend unreachable — showing local Compose command'));
+  assert.ok(resultEl.innerHTML.includes('ssh-honeypot db-honeypot'));
+  closeBtn.dispatch('click');
+
+  // 13d: Closing mid-request aborts AbortController and prevents stale response from overwriting reopened modal
+  mode = 'deferred';
+  resultEl.hidden = true;
+  open('deploy');
+  form.dispatch('submit');
+  await flush();
+  assert.equal(lastSignal.aborted, false);
+  closeBtn.dispatch('click');
+  assert.equal(lastSignal.aborted, true, 'Closing modal mid-request must abort AbortController');
+  open('deploy');
+  resultEl.hidden = true;
+  resolveDeferred({
+    status: 'ok',
+    data: {
+      persona: 'legacy-staging-server',
+      environment: 'local-docker',
+      tenant_id: 'acme-lab',
+      bundle_id: 'stale',
+      services: ['ssh-honeypot'],
+      asset_ids: ['ssh-stale'],
+      ingest_token: { id: 't2', tenant_id: 'acme-lab', token_prefix: 'drishti_ing_', scopes: ['events:write'], status: 'active' },
+      cli_command: 'stale-cmd',
+      docker_compose_filename: 'stale.yml',
+      docker_compose_yaml: 'DRISHTI_INGEST_TOKEN=stale',
+      security_notes: [],
+    },
+  });
+  await flush();
+  assert.equal(resultEl.hidden, true, 'Stale resolved fetch must not overwrite freshly reopened modal');
+  closeBtn.dispatch('click');
+  console.log('PASS 13: Deploy modal masks/clears live token, falls back on 401/error, and aborts in-flight requests on close');
+}
+
+// 14. LiveBridge.boot()/restart() rejects invalid X-API-Key via admin route even when /api/dashboard/stats returns 200
+{
+  makeEnv({ session: { drishti_api_key: 'bad-demo-key', drishti_tenant_id: 'tenant-apex-001' } });
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+    if (url.endsWith('/api/dashboard/stats')) return jsonRes({ total_events: 5, recent_events: [] });
+    if (url.endsWith('/api/v1/threat-intel/snippets')) {
+      return init?.headers?.['X-API-Key'] === 'good-demo-key'
+        ? jsonRes({ tenant_id: 'tenant-apex-001', snippets: {} })
+        : jsonRes({ detail: 'Invalid API key' }, 401);
+    }
+    return jsonRes({}, 404);
+  };
+  const bridge = new LiveBridge();
+  const badRes = await bridge.restart();
+  assert.equal(badRes.status, 'auth_error');
+  assert.equal(badRes.httpStatus, 401);
+  assert.equal(bridge.getState().mode, 'demo');
+
+  setStoredSession('tenant-apex-001', 'good-demo-key');
+  const goodRes = await bridge.restart();
+  assert.equal(goodRes.status, 'connected');
+  assert.equal(bridge.getState().mode, 'live');
+  bridge.stop();
+  console.log('PASS 14: restart() rejects invalid X-API-Key via /api/v1/threat-intel/snippets when /api/dashboard/stats is 200');
 }
