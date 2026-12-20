@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 
 
 def test_alembic_multi_tenant_migration_clean_backfill():
@@ -168,6 +168,42 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             # Verify ineligible_reasons column from 0013 migration
             rl_dec_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(rl_decision_logs)")).fetchall()}
             assert "ineligible_reasons" in rl_dec_cols
+
+            # Verify token_value_masked widened to VARCHAR(512) by 0014 migration
+            htk_cols = {col["name"]: col for col in inspect(conn).get_columns("honeytokens")}
+            assert htk_cols["token_value_masked"]["type"].length == 512
+
+        # 3a. Verify 0014 downgrade safely truncates >128-char masked values and shrinks column to 128
+        long_masked = "postgresql://db_canary_" + ("a" * 120) + ":****@db-cluster.corp.internal:5432/test_db"
+        assert len(long_masked) > 128
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO honeytokens ("
+                    "token_id, tenant_id, asset_id, token_type, name, "
+                    "token_value_masked, token_hash, status, metadata, trigger_count"
+                    ") VALUES ("
+                    ":token_id, 'tenant-apex-001', 'db-001', 'database_credential', 'Long URI Test', "
+                    ":masked, :tok_hash, 'active', '{}', 0"
+                    ")"
+                ),
+                {"token_id": "htk-long-0014", "masked": long_masked, "tok_hash": "a" * 64},
+            )
+
+        command.downgrade(alembic_cfg, "0013_rl_decision_ineligible_reasons")
+        with engine.connect() as conn:
+            htk_cols_down = {col["name"]: col for col in inspect(conn).get_columns("honeytokens")}
+            assert htk_cols_down["token_value_masked"]["type"].length == 128
+            truncated = conn.execute(
+                text("SELECT token_value_masked FROM honeytokens WHERE token_id = 'htk-long-0014'")
+            ).scalar()
+            assert truncated == long_masked[:128]
+
+        command.upgrade(alembic_cfg, "head")
+        with engine.begin() as conn:
+            htk_cols_up = {col["name"]: col for col in inspect(conn).get_columns("honeytokens")}
+            assert htk_cols_up["token_value_masked"]["type"].length == 512
+            conn.execute(text("DELETE FROM honeytokens WHERE token_id = 'htk-long-0014'"))
 
         # 3b. Verify 0013 downgrade cleanly removes ineligible_reasons without dropping rl_decision_logs
         command.downgrade(alembic_cfg, "0012_threat_intel_blocklist")

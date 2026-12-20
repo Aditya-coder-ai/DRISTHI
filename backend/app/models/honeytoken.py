@@ -31,7 +31,7 @@ class Honeytoken(Base):
     token_type = Column(String(32), nullable=False, index=True)
     name = Column(String(128), nullable=False)
     description = Column(String(256), nullable=True)
-    token_value_masked = Column(String(128), nullable=False)
+    token_value_masked = Column(String(512), nullable=False)
     token_hash = Column(String(64), nullable=False, index=True)
     status = Column(String(32), default="active", nullable=False, index=True)
     token_metadata = Column("metadata", JSONType, default=dict, nullable=False)

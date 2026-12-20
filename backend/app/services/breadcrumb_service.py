@@ -94,6 +94,8 @@ class BreadcrumbService:
     def create_breadcrumb(
         self,
         payload: BreadcrumbCreate,
+        *,
+        commit: bool = True,
     ) -> Tuple[BreadcrumbLink, Honeytoken, BreadcrumbArtifact]:
         """Creates a tenant-isolated breadcrumb link and returns the provisioning artifact."""
         if payload.tenant_id and payload.tenant_id.strip() != self.tenant_id:
@@ -196,7 +198,10 @@ class BreadcrumbService:
             self.db.add(honeytoken)
             self.db.flush()
         self.db.add(link)
-        self.db.commit()
+        if commit:
+            self.db.commit()
+        else:
+            self.db.flush()
         self.db.refresh(honeytoken)
         self.db.refresh(link)
 

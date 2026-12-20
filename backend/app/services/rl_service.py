@@ -646,7 +646,8 @@ class RLService:
                             "session_id": session.session_id if session else None,
                         },
                     )
-                    token, _raw_creds_discarded = htk_svc.generate_honeytoken(req)
+                    with self.db.begin_nested():
+                        token, _raw_creds_discarded = htk_svc.generate_honeytoken(req, commit=False)
                     payload.update(
                         {
                             "asset_id": source_asset.asset_id,
@@ -694,7 +695,8 @@ class RLService:
                             },
                         ),
                     )
-                    link, honeytoken, _artifact_discarded = bc_svc.create_breadcrumb(bc_req)
+                    with self.db.begin_nested():
+                        link, honeytoken, _artifact_discarded = bc_svc.create_breadcrumb(bc_req, commit=False)
                     payload.update(
                         {
                             "breadcrumb_link_id": link.id,

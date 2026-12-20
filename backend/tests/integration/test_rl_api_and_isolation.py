@@ -214,6 +214,8 @@ def test_active_mode_lure_rate_limit_and_secret_redaction(client: TestClient, te
     assert bait_res.json()["action"] == "SURFACE_CROSS_SERVICE_BAIT"
     assert bait_res.json()["directive_payload"].get("provisioning_status") == "created"
     assert bait_res.json()["directive_payload"]["target_asset_id"] == "alpha-db-01"
+    assert len(bait_res.json()["directive_payload"]["token_value_masked"]) > 128
+    assert ":****@" in bait_res.json()["directive_payload"]["token_value_masked"]
     _assert_no_raw_secrets(bait_res.json())
 
     with patch("backend.app.services.rl_service.WebhookDeliveryService.dispatch_incident_async") as mock_wh:
@@ -577,3 +579,115 @@ def test_bundle_generation_rl_scopes_opt_in(client: TestClient):
     assert b_opt_in.status_code == 201
     scopes = b_opt_in.json()["ingest_token"]["scopes"]
     assert "rl:decide" in scopes and "rl:feedback" in scopes
+
+
+def test_long_masked_postgres_honeytoken_and_bounded_masking(client: TestClient, test_db):
+    from backend.app.models.honeytoken import Honeytoken
+    from backend.app.schemas.honeytoken import HoneytokenGenerateRequest
+    from backend.app.services.honeytoken_service import HoneytokenService
+
+    _seed_two_tenants(client)
+
+    # 1. Realistic long DB honeytoken name produces >128-char masked URI with redacted password
+    svc = HoneytokenService(test_db, "tenant-alpha")
+    long_name = "RL Bait alpha-ssh-01->alpha-db-01 " + ("seg-" * 10)
+    token, raw_creds = svc.generate_honeytoken(
+        HoneytokenGenerateRequest(
+            asset_id="alpha-db-01",
+            token_type="database_credential",
+            name=long_name,
+        )
+    )
+    persisted = test_db.query(Honeytoken).filter_by(token_id=token.token_id).first()
+    assert persisted is not None
+    assert 128 < len(persisted.token_value_masked) <= HoneytokenService.MAX_MASKED_TOKEN_LENGTH
+    assert ":****@" in persisted.token_value_masked
+    assert raw_creds["password"] not in persisted.token_value_masked
+
+    # 2. Extreme >512-char URI is safely bounded and preserves masked marker without password leak
+    synthetic_pw = "testpass000"
+    huge_host = ("dbnode-" * 90) + "corp.internal"
+    huge_uri = f"postgresql://dbuser:{synthetic_pw}@{huge_host}:5432/payroll_db"
+    bounded = HoneytokenService.mask_connection_string(huge_uri)
+    assert len(bounded) <= HoneytokenService.MAX_MASKED_TOKEN_LENGTH
+    assert "****" in bounded
+    assert synthetic_pw not in bounded
+
+    # 3. Direct mask_token() handles postgresql:// URIs (including unescaped '#' in password) safely
+    simple_uri = f"postgresql://appuser:{synthetic_pw}@db-host.internal:5432/appdb"
+    assert HoneytokenService.mask_token(simple_uri) == "postgresql://appuser:****@db-host.internal:5432/appdb"
+    hash_pw_uri = "postgresql://appuser:test#0000@db-host.internal:5432/appdb"
+    hash_masked = HoneytokenService.mask_token(hash_pw_uri)
+    assert hash_masked == "postgresql://appuser:****@db-host.internal:5432/appdb"
+    assert "0000" not in hash_masked
+
+
+def test_rl_active_side_effect_flush_error_uses_savepoint_no_pending_rollback(client: TestClient, test_db):
+    from backend.app.models.honeytoken import Honeytoken
+    from backend.app.models.tenant import Tenant
+    from backend.app.services.breadcrumb_service import BreadcrumbService
+    from backend.app.services.honeytoken_service import HoneytokenService
+
+    _seed_two_tenants(client)
+    headers = {"X-Tenant-ID": "tenant-alpha"}
+
+    client.patch(
+        "/api/v1/rl/policy",
+        json={
+            "policy_type": "rule_baseline",
+            "execution_mode": "active",
+            "max_lures_per_session": 2,
+        },
+        headers=headers,
+    )
+
+    lure_snapshot = {
+        "asset_type": "ssh",
+        "session_duration_sec": 45.0,
+        "event_count": 4,
+        "command_rate": 4.0,
+        "auth_failure_ratio": 0.0,
+        "unique_mitre_techniques_count": 1,
+        "previous_action_id": 0,
+    }
+
+    def _boom_honeytoken(self_svc, _req, **_kwargs):
+        # Trigger a real SQLAlchemy flush() IntegrityError (duplicate PK) inside the savepoint
+        self_svc.db.add(Tenant(tenant_id="tenant-alpha", name="Duplicate Tenant"))
+        self_svc.db.flush()
+
+    def _boom_breadcrumb(self_svc, _req, **_kwargs):
+        # Trigger a real SQLAlchemy flush() IntegrityError inside the savepoint
+        self_svc.db.add(Tenant(tenant_id="tenant-alpha", name="Duplicate Tenant"))
+        self_svc.db.flush()
+
+    with patch.object(HoneytokenService, "generate_honeytoken", _boom_honeytoken):
+        r_lure = client.post(
+            "/api/v1/rl/decide",
+            json={"session_id": "sess-alpha-rl-01", "state_snapshot": lure_snapshot},
+            headers=headers,
+        )
+    assert r_lure.status_code == 200
+    assert r_lure.json()["directive_payload"]["provisioning_status"] == "skipped"
+    assert test_db.is_active is True
+
+    with patch.object(BreadcrumbService, "create_breadcrumb", _boom_breadcrumb):
+        r_bait = client.post(
+            "/api/v1/rl/decide",
+            json={
+                "session_id": "sess-alpha-rl-01",
+                "state_snapshot": {
+                    **lure_snapshot,
+                    "honeytoken_accessed": True,
+                    "cross_service_pivot_detected": False,
+                },
+            },
+            headers=headers,
+        )
+    assert r_bait.status_code == 200
+    assert r_bait.json()["directive_payload"]["provisioning_status"] == "skipped"
+    assert test_db.is_active is True
+
+    # Both RLDecisionLog records persisted cleanly with zero PendingRollbackError
+    assert test_db.query(RLDecisionLog).filter_by(tenant_id="tenant-alpha").count() == 2
+    assert test_db.query(Honeytoken).filter_by(tenant_id="tenant-alpha").count() == 0

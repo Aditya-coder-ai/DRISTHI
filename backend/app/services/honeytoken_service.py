@@ -25,6 +25,8 @@ from backend.app.services.ingestion_service import IngestionService
 class HoneytokenService:
     """Manages full lifecycle of deceptive honeytokens with tenant isolation."""
 
+    MAX_MASKED_TOKEN_LENGTH = 512
+
     def __init__(self, db: Session, tenant_id: str):
         self.db = db
         self.tenant_id = tenant_id.strip()
@@ -34,14 +36,56 @@ class HoneytokenService:
         """Computes deterministic SHA-256 hash for secure token lookup."""
         return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
-    @staticmethod
-    def mask_token(raw: str, prefix_len: int = 4, suffix_len: int = 4) -> str:
-        """Masks sensitive secret string."""
+    @classmethod
+    def _bound_masked_value(cls, value: str, max_len: Optional[int] = None) -> str:
+        """Enforces a strict maximum length while preserving a visible masked marker."""
+        limit = cls.MAX_MASKED_TOKEN_LENGTH if max_len is None else max_len
+        if len(value) <= limit:
+            return value
+        suffix = "..."
+        if limit <= 4:
+            return "****"[:limit]
+        candidate = f"{value[: limit - len(suffix)]}{suffix}"
+        if "****" in candidate:
+            return candidate
+        marker_suffix = "****..."
+        if limit <= len(marker_suffix):
+            return "****"[:limit]
+        return f"{value[: limit - len(marker_suffix)]}{marker_suffix}"
+
+    @classmethod
+    def mask_connection_string(cls, raw: str, max_len: Optional[int] = None) -> str:
+        """Redacts the password component of a database URI (even with unescaped '#'/'?'/'@') and bounds length."""
+        if not raw or "://" not in raw:
+            return cls._bound_masked_value("****", max_len=max_len)
+
+        scheme, rest = raw.split("://", 1)
+        if not scheme or not rest:
+            return cls._bound_masked_value("****", max_len=max_len)
+
+        if "@" in rest:
+            userinfo, host_and_path = rest.rsplit("@", 1)
+            if ":" in userinfo:
+                username = userinfo.split(":", 1)[0]
+                masked = f"{scheme}://{username}:****@{host_and_path}"
+            else:
+                masked = f"{scheme}://****@{host_and_path}"
+        else:
+            masked = f"{scheme}://****@{rest}"
+
+        return cls._bound_masked_value(masked, max_len=max_len)
+
+    @classmethod
+    def mask_token(cls, raw: str, prefix_len: int = 4, suffix_len: int = 4) -> str:
+        """Masks sensitive secret string (redacting DB URI passwords) within column bounds."""
         if not raw:
             return "****"
+        lowered = raw.lower()
+        if lowered.startswith(("postgresql://", "postgres://", "mysql://")):
+            return cls.mask_connection_string(raw)
         if len(raw) <= (prefix_len + suffix_len):
-            return "****" + raw[-2:]
-        return f"{raw[:prefix_len]}****{raw[-suffix_len:]}"
+            return cls._bound_masked_value("****" + raw[-2:])
+        return cls._bound_masked_value(f"{raw[:prefix_len]}****{raw[-suffix_len:]}")
 
     @classmethod
     def generate_credentials(cls, token_type: str, name: str) -> Tuple[Dict[str, Any], str, str]:
@@ -64,7 +108,7 @@ class HoneytokenService:
                 "region": "us-east-1",
                 "arn": f"arn:aws:iam::123456789012:user/canary-{clean_name}",
             }
-            masked = f"{access_key_id[:12]}****-{access_key_id[-4:]}"
+            masked = cls._bound_masked_value(f"{access_key_id[:12]}****-{access_key_id[-4:]}")
             return raw_creds, access_key_id, masked
 
         elif token_type == HoneytokenType.SSH_CREDENTIAL.value:
@@ -81,7 +125,7 @@ class HoneytokenService:
                 "public_key": fake_pubkey,
                 "auth_type": "password_and_key",
             }
-            masked = f"{canary_user}:****"
+            masked = cls._bound_masked_value(f"{canary_user}:****")
             return raw_creds, canary_pass, masked
 
         elif token_type == HoneytokenType.DATABASE_CREDENTIAL.value:
@@ -97,7 +141,9 @@ class HoneytokenService:
                 "port": 5432,
                 "connection_string": conn_str,
             }
-            masked = f"postgresql://{db_user}:****@db-cluster.corp.internal:5432/{clean_name}_db"
+            masked = cls._bound_masked_value(
+                f"postgresql://{db_user}:****@db-cluster.corp.internal:5432/{clean_name}_db"
+            )
             return raw_creds, db_pass, masked
 
         elif token_type == HoneytokenType.API_TOKEN.value:
@@ -109,7 +155,7 @@ class HoneytokenService:
                 "token_type": "Bearer",
                 "header": f"Authorization: Bearer {full_token}",
             }
-            masked = f"drishti_canary_****_{rand_token[-4:]}"
+            masked = cls._bound_masked_value(f"drishti_canary_****_{rand_token[-4:]}")
             return raw_creds, full_token, masked
 
         else:
@@ -183,7 +229,12 @@ class HoneytokenService:
         self.db.refresh(honeytoken)
         return honeytoken, raw_creds
 
-    def generate_honeytoken(self, request: HoneytokenGenerateRequest) -> Tuple[Honeytoken, Dict[str, Any]]:
+    def generate_honeytoken(
+        self,
+        request: HoneytokenGenerateRequest,
+        *,
+        commit: bool = True,
+    ) -> Tuple[Honeytoken, Dict[str, Any]]:
         """Generates believable fake credentials, registers them, and returns raw secret once."""
         raw_creds, secret, masked = self.generate_credentials(request.token_type, request.name)
         token_hash = self.hash_token(secret)
@@ -223,7 +274,10 @@ class HoneytokenService:
         )
 
         self.db.add(honeytoken)
-        self.db.commit()
+        if commit:
+            self.db.commit()
+        else:
+            self.db.flush()
         self.db.refresh(honeytoken)
         return honeytoken, raw_creds
 
