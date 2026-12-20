@@ -1,5 +1,9 @@
 import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+
+const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
 const proxyTarget = process.env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:8000';
 const parsedTarget = (() => {
@@ -89,9 +93,32 @@ function quietOfflineProxyPlugin(): Plugin {
   };
 }
 
+/**
+ * Dev-only middleware rewriting /dashboard and /dashboard/ to /dashboard.html
+ * so direct route navigation works identically to static multi-page hosting.
+ */
+function dashboardRewritePlugin(): Plugin {
+  return {
+    name: 'drishti-dashboard-rewrite',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const rawUrl = req.url || '';
+        const qIdx = rawUrl.indexOf('?');
+        const pathname = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+        const search = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
+        if (pathname === '/dashboard' || pathname === '/dashboard/') {
+          req.url = `/dashboard.html${search}`;
+        }
+        next();
+      });
+    },
+  };
+}
+
 export default defineConfig({
   base: './',
-  plugins: [quietOfflineProxyPlugin()],
+  plugins: [dashboardRewritePlugin(), quietOfflineProxyPlugin()],
   define: {
     __DRISHTI_PROXY_HOST__: JSON.stringify(proxyHost),
   },
@@ -100,6 +127,12 @@ export default defineConfig({
     outDir: 'dist',
     assetsInlineLimit: 4096,
     sourcemap: false,
+    rollupOptions: {
+      input: {
+        main: path.resolve(rootDir, 'index.html'),
+        dashboard: path.resolve(rootDir, 'dashboard.html'),
+      },
+    },
   },
   server: {
     port: 5173,

@@ -1,16 +1,26 @@
 import { SITE, type DecoyPersonaId } from '../config/content';
 import {
+  ENVIRONMENT_RE,
+  TENANT_RE,
   clearStoredApiKey,
+  downloadTextFile,
+  extractIngestTokenFromYaml,
   getStoredSessionMeta,
+  handleFocusTrapTab,
+  maskIngestToken,
   setStoredSession,
-  type BuiltinDecoyPersona,
-  type ConnectResult,
-  type GenerateBundleOutcome,
-  type LiveBridge,
-  type ThreatIntelSnippetsOutcome,
+} from '../lib/bridgeCore';
+import type {
+  BuiltinDecoyPersona,
+  ConnectResult,
+  GenerateBundleOutcome,
+  LiveBridge,
+  ThreatIntelSnippetsOutcome,
 } from '../lib/liveBridge';
 import { copyToClipboard, escHtml, prefersReducedMotion, qs } from '../utils/dom';
 import { getSelectedTier } from './plans';
+
+export { TENANT_RE, ENVIRONMENT_RE, extractIngestTokenFromYaml, maskIngestToken };
 
 export type ModalKind = 'signin' | 'deploy' | 'docs';
 
@@ -24,11 +34,6 @@ export const COMPOSE_DECOY_SERVICES = [
 export const COMPOSE_CORE_SERVICES = ['central-backend', 'collector-daemon'] as const;
 
 export const PERSONA_PRESETS = SITE.docsReference.personas;
-
-export const TENANT_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
-export const ENVIRONMENT_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
-
-const MASK_BULLETS = '••••••••';
 
 const SNIPPET_LABELS: Record<string, string> = {
   palo_alto_edl: 'Palo Alto EDL',
@@ -53,21 +58,6 @@ export function matchPersonaForServices(services: string[]): DecoyPersonaId {
     if (sorted === presetSorted) return preset.id;
   }
   return 'custom';
-}
-
-export function extractIngestTokenFromYaml(yaml: string): string {
-  const match = /^\s*-\s*DRISHTI_INGEST_TOKEN=([^\s#"']+)/m.exec(yaml);
-  return match ? match[1].trim() : '';
-}
-
-export function maskIngestToken(tokenOrPrefix: string): string {
-  const trimmed = tokenOrPrefix.trim();
-  if (!trimmed) return `drishti_ing_${MASK_BULLETS}`;
-  if (trimmed.startsWith('drishti_ing_')) {
-    return `drishti_ing_${MASK_BULLETS}`;
-  }
-  const shortPrefix = trimmed.slice(0, Math.min(trimmed.length, 12));
-  return `${shortPrefix}${MASK_BULLETS}`;
 }
 
 export function buildDeployCommand(
@@ -111,22 +101,6 @@ function buildLocalPersonaSnippet(
     cmd,
     '',
   ].join('\n');
-}
-
-function downloadTextFile(filename: string, contents: string, mime = 'text/yaml;charset=utf-8'): boolean {
-  if (typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    return false;
-  }
-  const blob = new Blob([contents], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  return true;
 }
 
 export interface ModalBridgeAdapter {
@@ -277,6 +251,11 @@ export function initModals(bridge?: ModalBridgeAdapter): (kind: ModalKind) => vo
             <span class="arrow" aria-hidden="true">&rarr;</span>
           </button>
           ${
+            isLive
+              ? '<a class="pill ghost-dark small" href="./dashboard.html">Open SOC Dashboard &rarr;</a>'
+              : ''
+          }
+          ${
             showDisconnect
               ? '<button class="pill ghost-dark small" type="button" data-signin-disconnect>Disconnect / Switch to Demo</button>'
               : ''
@@ -357,7 +336,8 @@ export function initModals(bridge?: ModalBridgeAdapter): (kind: ModalKind) => vo
                 Pillar 03 WebSocket kill-chain stream are now active.
               </p>
               <div class="m-actions">
-                <button class="pill solid small" type="button" data-modal-done>Done</button>
+                <a class="pill solid small" href="./dashboard.html">Open SOC Dashboard &rarr;</a>
+                <button class="pill ghost small" type="button" data-modal-done>Done</button>
                 <button class="pill ghost small" type="button" data-result-disconnect>Disconnect</button>
               </div>
             </div>
@@ -1141,21 +1121,7 @@ export function initModals(bridge?: ModalBridgeAdapter): (kind: ModalKind) => vo
       return;
     }
     if (e.key === 'Tab') {
-      const focusable = Array.from(
-        dialog.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter((el) => el.offsetParent !== null);
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
+      handleFocusTrapTab(e, dialog);
     }
   });
 

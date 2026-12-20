@@ -1,4 +1,34 @@
 import type { KillChainLogRow, LogSeverity } from '../components/motion';
+import {
+  HEALTH_TIMEOUT_MS,
+  SESSION_API_KEY_KEY,
+  SESSION_API_KEY_KEYS,
+  SESSION_TENANT_KEY,
+  clearStoredApiKey,
+  clearStoredSession,
+  formatTime,
+  getDefaultTenantId,
+  getStoredSessionMeta,
+  isJsonResponse,
+  maskIp,
+  pickFirstMitre,
+  resolveBackendConfig,
+  safeSessionGet,
+  sanitizeText,
+  setStoredSession,
+  shortId,
+  type ResolvedBackendConfig,
+} from './bridgeCore';
+
+export {
+  SESSION_TENANT_KEY,
+  SESSION_API_KEY_KEY,
+  getDefaultTenantId,
+  getStoredSessionMeta,
+  setStoredSession,
+  clearStoredApiKey,
+  clearStoredSession,
+};
 
 export type BridgeMode = 'demo' | 'live';
 
@@ -81,201 +111,19 @@ export interface LiveBridgeCallbacks {
   onLiveEvent?: (row: KillChainLogRow, countIncrement: number) => void;
 }
 
-export const SESSION_TENANT_KEY = 'drishti_tenant_id';
-export const SESSION_API_KEY_KEY = 'drishti_api_key';
-
-const HEALTH_TIMEOUT_MS = 1200;
 const STATS_TIMEOUT_MS = 2500;
 const STATS_REFRESH_MS = 30_000;
 const HEARTBEAT_MS = 25_000;
 const RECONNECT_DELAYS_MS = [1500, 3000, 6000] as const;
 
-const SESSION_TENANT_KEYS = [SESSION_TENANT_KEY, 'tenant_id'] as const;
-const SESSION_API_KEY_KEYS = [SESSION_API_KEY_KEY] as const;
-
-interface ResolvedConfig {
-  shouldProbe: boolean;
-  apiBase: string;
-  wsBase: string;
-  hostLabel: string;
-  tenantId: string;
-}
+type ResolvedConfig = ResolvedBackendConfig;
 
 type FetchOutcome =
   | { ok: true; data: Record<string, unknown> }
   | { ok: false; status: number | null; reason: 'auth' | 'http' | 'network' | 'invalid' };
 
-function safeSessionGet(keys: readonly string[]): string {
-  try {
-    for (const key of keys) {
-      const raw = window.sessionStorage.getItem(key);
-      if (raw && raw.trim()) return raw.trim();
-    }
-  } catch {
-    // Ignore storage access errors in restricted browser contexts.
-  }
-  return '';
-}
-
-export function getDefaultTenantId(): string {
-  return (import.meta.env.VITE_DEFAULT_TENANT_ID || '').trim() || 'tenant-apex-001';
-}
-
-export function getStoredSessionMeta(): { tenantId: string; hasTenant: boolean; hasApiKey: boolean } {
-  const storedTenant = safeSessionGet(SESSION_TENANT_KEYS);
-  const storedKey = safeSessionGet(SESSION_API_KEY_KEYS);
-  return {
-    tenantId: storedTenant || getDefaultTenantId(),
-    hasTenant: Boolean(storedTenant),
-    hasApiKey: Boolean(storedKey),
-  };
-}
-
-export function setStoredSession(tenantId: string, apiKey?: string): void {
-  try {
-    const cleanTenant = tenantId.trim();
-    if (cleanTenant) {
-      window.sessionStorage.setItem(SESSION_TENANT_KEY, cleanTenant);
-    }
-    const cleanKey = (apiKey || '').trim();
-    if (cleanKey) {
-      window.sessionStorage.setItem(SESSION_API_KEY_KEY, cleanKey);
-    } else {
-      window.sessionStorage.removeItem(SESSION_API_KEY_KEY);
-    }
-  } catch {
-    // Ignore storage access errors in restricted browser contexts.
-  }
-}
-
-export function clearStoredApiKey(): void {
-  try {
-    window.sessionStorage.removeItem(SESSION_API_KEY_KEY);
-  } catch {
-    // Ignore storage access errors.
-  }
-}
-
-export function clearStoredSession(): void {
-  try {
-    window.sessionStorage.removeItem(SESSION_TENANT_KEY);
-    window.sessionStorage.removeItem('tenant_id');
-    window.sessionStorage.removeItem(SESSION_API_KEY_KEY);
-  } catch {
-    // Ignore storage access errors.
-  }
-}
-
-function isLocalHostname(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
-}
-
-function resolveProxyHost(): string {
-  try {
-    return typeof __DRISHTI_PROXY_HOST__ === 'string' && __DRISHTI_PROXY_HOST__.trim()
-      ? __DRISHTI_PROXY_HOST__.trim()
-      : 'localhost:8000';
-  } catch {
-    return 'localhost:8000';
-  }
-}
-
 function resolveConfig(): ResolvedConfig {
-  const rawApiBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
-  const sessionTenant = safeSessionGet(SESSION_TENANT_KEYS);
-  const tenantId = sessionTenant || getDefaultTenantId();
-
-  if (rawApiBase) {
-    let parsed: URL;
-    try {
-      parsed = new URL(rawApiBase);
-    } catch {
-      return { shouldProbe: false, apiBase: '', wsBase: '', hostLabel: 'demo', tenantId };
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return { shouldProbe: false, apiBase: '', wsBase: '', hostLabel: 'demo', tenantId };
-    }
-    const apiBase = parsed.origin + parsed.pathname.replace(/\/+$/, '');
-    const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsBase = `${wsProtocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`;
-    return {
-      shouldProbe: true,
-      apiBase,
-      wsBase,
-      hostLabel: parsed.host,
-      tenantId,
-    };
-  }
-
-  // Static-host guard: avoid failed /api/health or /ws console errors off localhost
-  if (!isLocalHostname(window.location.hostname)) {
-    return { shouldProbe: false, apiBase: '', wsBase: '', hostLabel: 'demo', tenantId };
-  }
-
-  const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return {
-    shouldProbe: true,
-    apiBase: '',
-    wsBase: `${wsProtocol}//${window.location.host}`,
-    hostLabel: resolveProxyHost(),
-    tenantId,
-  };
-}
-
-function isJsonResponse(res: Response): boolean {
-  const ct = (res.headers.get('content-type') || '').toLowerCase();
-  return ct.includes('application/json');
-}
-
-function sanitizeText(value: unknown, fallback = '', maxLen = 42): string {
-  if (typeof value !== 'string') return fallback;
-  const cleaned = value
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return fallback;
-  // Never surface credential-like fragments or long high-entropy token strings
-  if (/(password|passwd|secret|bearer|api[_-]?key|auth[_-]?token)/i.test(cleaned) || /[A-Za-z0-9_-]{32,}/.test(cleaned)) {
-    return '[redacted]';
-  }
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
-}
-
-function shortId(value: unknown, prefix: string): string {
-  if (typeof value !== 'string' || !value.trim()) return prefix;
-  const clean = value.replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!clean) return prefix;
-  return clean.length > 8 ? clean.slice(0, 8) : clean;
-}
-
-function maskIp(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  const trimmed = value.trim();
-  const v4 = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(trimmed);
-  if (v4) return `${v4[1]}.x`;
-  if (trimmed.includes(':')) {
-    const parts = trimmed.split(':').filter(Boolean);
-    return parts.length >= 2 ? `${parts[0]}:${parts[1]}::x` : '';
-  }
-  return '';
-}
-
-function formatTime(raw: unknown): string {
-  const d = typeof raw === 'string' ? new Date(raw) : new Date();
-  if (Number.isNaN(d.getTime())) return formatTime(undefined);
-  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
-}
-
-function pickFirstMitre(value: unknown): string {
-  if (!Array.isArray(value) || value.length === 0) return '';
-  const first = value[0];
-  if (typeof first === 'string') return sanitizeText(first, '', 16);
-  if (first && typeof first === 'object' && 'technique_id' in first) {
-    return sanitizeText((first as Record<string, unknown>).technique_id, '', 16);
-  }
-  return '';
+  return resolveBackendConfig();
 }
 
 function severityForEvent(eventType: string, severity: string, alertTier: string): LogSeverity {

@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>DRISHTI — Operator SOC Dashboard</title>
+  <meta
+    name="description"
+    content="DRISHTI Operator SOC Dashboard: correlated kill-chain incidents, cross-service breadcrumb graph, Disjoint LinUCB v2 adaptive deception, edge containment EDL, and deception assets."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Instrument+Serif:ital@1&display=swap"
+    rel="stylesheet"
+  />
+</head>
+<body class="soc-body">
+  <a class="skip-link" href="#soc-main">Skip to dashboard content</a>
+
+  <div class="soc-shell">
+    <!-- Sticky Top Bar -->
+    <header class="soc-topbar" role="banner">
+      <div class="soc-topbar-left">
+        <button
+          class="soc-nav-toggle"
+          type="button"
+          aria-label="Open navigation menu"
+          aria-expanded="false"
+          aria-controls="soc-rail"
+          data-soc-nav-toggle
+        >
+          <span></span>
+          <span></span>
+          <span></span>
+        </button>
+        <a class="logo soc-brand" href="./index.html" aria-label="DRISHTI landing page">
+          <span class="glyph" data-glyph="20" aria-hidden="true"></span>
+          <span class="wordmark">DRISHTI</span>
+          <span class="soc-brand-tag mono">SOC</span>
+        </a>
+      </div>
+
+      <div class="soc-topbar-right">
+        <button
+          class="soc-tenant-pill"
+          type="button"
+          data-open-workspace
+          aria-label="Switch workspace or connect backend"
+        >
+          <span class="soc-tenant-label">Tenant</span>
+          <span class="mono soc-tenant-value" data-tenant-label>tenant-apex-001</span>
+        </button>
+        <span
+          class="mode-pill is-demo"
+          role="status"
+          aria-live="polite"
+          aria-label="Showing simulated demo telemetry"
+          title="Showing simulated demo telemetry"
+          data-mode-pill
+        >
+          <i class="mode-dot" aria-hidden="true"></i>
+          <span data-mode-label>DEMO MODE</span>
+        </span>
+        <button class="pill solid small soc-deploy-cta" type="button" data-deploy-decoy>
+          Deploy Decoy
+        </button>
+      </div>
+    </header>
+
+    <div class="soc-layout">
+      <!-- Backdrop for mobile drawer -->
+      <div class="soc-rail-backdrop" data-soc-rail-backdrop hidden></div>
+
+      <!-- Left Navigation Rail -->
+      <aside class="soc-rail" id="soc-rail" aria-label="SOC console navigation" data-soc-rail>
+        <div class="soc-rail-head">
+          <span class="mono soc-rail-kicker">CONSOLE</span>
+          <button
+            class="soc-rail-close"
+            type="button"
+            aria-label="Close navigation menu"
+            data-soc-rail-close
+          >&times;</button>
+        </div>
+
+        <nav aria-label="Primary dashboard views">
+          <ul class="soc-nav-list" data-soc-nav-list>
+            <li>
+              <a class="soc-nav-link" href="#overview" data-route-link="overview">
+                <span class="soc-nav-idx mono">01</span>
+                <span class="soc-nav-text">Overview &amp; Incidents</span>
+                <span class="soc-nav-count mono" data-open-critical-count aria-label="Open high and critical incidents">0</span>
+              </a>
+            </li>
+            <li>
+              <a class="soc-nav-link" href="#breadcrumbs" data-route-link="breadcrumbs">
+                <span class="soc-nav-idx mono">02</span>
+                <span class="soc-nav-text">Breadcrumb Graph</span>
+              </a>
+            </li>
+            <li>
+              <a class="soc-nav-link" href="#rl" data-route-link="rl">
+                <span class="soc-nav-idx mono">03</span>
+                <span class="soc-nav-text">Adaptive RL</span>
+              </a>
+            </li>
+            <li>
+              <a class="soc-nav-link" href="#containment" data-route-link="containment">
+                <span class="soc-nav-idx mono">04</span>
+                <span class="soc-nav-text">Containment &amp; Deploy</span>
+              </a>
+            </li>
+            <li>
+              <a class="soc-nav-link" href="#assets" data-route-link="assets">
+                <span class="soc-nav-idx mono">05</span>
+                <span class="soc-nav-text">Assets &amp; Tripwires</span>
+              </a>
+            </li>
+          </ul>
+        </nav>
+
+        <div class="soc-rail-foot">
+          <p class="soc-rail-note mono">
+            Session credentials stay in <code>sessionStorage</code> only.
+          </p>
+          <a class="soc-back-link mono" href="./index.html">&larr; Back to landing</a>
+        </div>
+      </aside>
+
+      <!-- Main Workspace -->
+      <main class="soc-main" id="soc-main" tabindex="-1">
+        <div class="soc-demo-banner" role="region" aria-label="Demo mode notice" data-demo-banner hidden>
+          <div class="soc-demo-banner-copy">
+            <span class="soc-demo-dot" aria-hidden="true"></span>
+            <span>
+              <strong>DEMO MODE</strong> — Displaying simulated RFC 5737 telemetry. Mutations persist in memory for this tab session.
+            </span>
+          </div>
+          <button class="pill solid small" type="button" data-open-workspace>
+            Connect Workspace
+          </button>
+        </div>
+
+        <div class="soc-live-announcer sr-only" aria-live="polite" data-soc-announcer></div>
+
+        <div class="soc-view-root" data-soc-view-root></div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Toast Stack (CRITICAL/HIGH incidents & RL decisions) -->
+  <aside class="soc-toast-stack" aria-label="Live alerts" aria-live="polite" data-soc-toasts></aside>
+
+  <!-- Slide-over Drawer Host -->
+  <div class="soc-drawer-backdrop" data-soc-drawer-backdrop hidden>
+    <div
+      class="soc-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="soc-drawer-title"
+      tabindex="-1"
+      data-soc-drawer
+    >
+      <div class="soc-drawer-head">
+        <div>
+          <p class="modal-kicker" data-soc-drawer-kicker></p>
+          <h2 id="soc-drawer-title" class="soc-drawer-title" data-soc-drawer-title></h2>
+        </div>
+        <button class="modal-x soc-icon-btn" type="button" aria-label="Close drawer" data-soc-drawer-close>&times;</button>
+      </div>
+      <div class="soc-drawer-body" data-soc-drawer-body></div>
+    </div>
+  </div>
+
+  <!-- Accessible Modal Host -->
+  <div class="modal-backdrop" data-soc-modal-backdrop hidden>
+    <div
+      class="modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="soc-modal-title"
+      tabindex="-1"
+      data-soc-modal
+    >
+      <div class="modal-head">
+        <div>
+          <p class="modal-kicker" data-soc-modal-kicker></p>
+          <h3 id="soc-modal-title" data-soc-modal-title></h3>
+        </div>
+        <button class="modal-x soc-icon-btn" type="button" aria-label="Close dialog" data-soc-modal-close>&times;</button>
+      </div>
+      <div class="modal-body" data-soc-modal-body></div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/dashboard/main.ts"></script>
+</body>
+</html>

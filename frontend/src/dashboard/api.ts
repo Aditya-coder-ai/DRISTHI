@@ -1,0 +1,900 @@
+/**
+ * Typed SOC Dashboard API client with single request wrapper,
+ * tenant/epoch isolation, auth fallback, and Contract Gap adapters.
+ */
+
+import {
+  clearStoredApiKey,
+  extractIngestTokenFromYaml,
+  getStoredApiKey,
+  isJsonResponse,
+  maskTokenPrefix,
+  probeBackendHealth,
+  resolveBackendConfig,
+} from '../lib/bridgeCore';
+import {
+  STATIC_DNS_CNAME_SNIPPET,
+  buildDemoBundle,
+  buildDemoSnippets,
+  buildLureArtifactPreview,
+  mintDemoFeedToken,
+  mintDemoHoneytoken,
+  mintDemoIngestToken,
+  renderDemoBlocklist,
+} from './demoData';
+import type {
+  ApiOutcome,
+  BlocklistFeedPayload,
+  BlocklistFormat,
+  BlocklistRule,
+  BlocklistRuleCreateInput,
+  BreadcrumbCreateInput,
+  BreadcrumbEdge,
+  BreadcrumbGraph,
+  BuiltinPersona,
+  ContainmentSnippets,
+  DashboardStats,
+  DecoyAssetView,
+  FeedToken,
+  Honeytoken,
+  HoneytokenCreateInput,
+  Incident,
+  IncidentStatus,
+  IngestTokenMeta,
+  IntegrationEndpoint,
+  MintedTokenResult,
+  PersonaBundleResult,
+  RLDecision,
+  RLPolicy,
+  RLPolicyPatch,
+  WebhookDelivery,
+} from './types';
+import { normalizeServiceLabel } from './ui';
+
+export interface ApiContext {
+  getMode(): 'demo' | 'live';
+  getTenantId(): string;
+  getEpoch(): number;
+  getSessionSignal(): AbortSignal;
+  getDemoState(): import('./demoData').DemoState;
+  getSessionIngestTokens(): IngestTokenMeta[];
+  recordSessionIngestToken(meta: IngestTokenMeta): void;
+  onAuthFailure(status: 401 | 403): void;
+}
+
+const REQUEST_TIMEOUT_MS = 8000;
+
+function extractFieldErrors(body: unknown): { message: string; fieldErrors?: Record<string, string> } {
+  if (!body || typeof body !== 'object') return { message: 'Request failed.' };
+  const rec = body as Record<string, unknown>;
+  if (typeof rec.detail === 'string') return { message: rec.detail };
+  if (Array.isArray(rec.detail)) {
+    const fieldErrors: Record<string, string> = {};
+    const messages: string[] = [];
+    for (const item of rec.detail) {
+      if (item && typeof item === 'object') {
+        const entry = item as Record<string, unknown>;
+        const msg = typeof entry.msg === 'string' ? entry.msg : 'Invalid value';
+        const loc = Array.isArray(entry.loc) ? entry.loc.map(String).filter((x) => x !== 'body') : [];
+        if (loc.length) fieldErrors[loc[loc.length - 1]] = msg;
+        messages.push(loc.length ? `${loc.join('.')}: ${msg}` : msg);
+      }
+    }
+    return {
+      message: messages.join('; ') || 'Validation failed.',
+      fieldErrors: Object.keys(fieldErrors).length ? fieldErrors : undefined,
+    };
+  }
+  if (typeof rec.error === 'string') return { message: rec.error };
+  return { message: 'Request failed.' };
+}
+
+export class DashboardApiClient {
+  private readonly ctx: ApiContext;
+
+  constructor(ctx: ApiContext) {
+    this.ctx = ctx;
+  }
+
+  /**
+   * Single authenticated request wrapper:
+   * - Attaches X-API-Key and X-Tenant-ID
+   * - Respects session + view AbortSignal
+   * - Guards against late responses from a previous tenant via epoch check
+   * - Drops to DEMO and clears stored key on 401/403 (never persists rejected key)
+   */
+  async request<T>(
+    path: string,
+    opts: {
+      method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+      body?: unknown;
+      signal?: AbortSignal;
+      expectText?: boolean;
+      apiKeyOverride?: string;
+      tenantOverride?: string;
+      skipAuthDrop?: boolean;
+    } = {},
+  ): Promise<ApiOutcome<T>> {
+    const tenantId = (opts.tenantOverride ?? this.ctx.getTenantId()).trim();
+    const cfg = resolveBackendConfig(tenantId);
+    if (!cfg.shouldProbe) {
+      return { ok: false, status: null, kind: 'network', message: 'Backend unreachable from static host.' };
+    }
+
+    const requestEpoch = this.ctx.getEpoch();
+    const apiKey = opts.apiKeyOverride !== undefined ? opts.apiKeyOverride.trim() : getStoredApiKey();
+    const headers: Record<string, string> = {
+      Accept: opts.expectText ? 'text/plain, application/json' : 'application/json',
+      'X-Tenant-ID': tenantId,
+    };
+    if (apiKey) {
+      headers['X-API-Key'] = apiKey;
+    }
+    if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    const controller = new AbortController();
+    const sessionSig = this.ctx.getSessionSignal();
+    const onAbort = () => controller.abort();
+    if (sessionSig.aborted || opts.signal?.aborted) {
+      return { ok: false, status: null, kind: 'aborted', message: 'Request cancelled.' };
+    }
+    sessionSig.addEventListener('abort', onAbort, { once: true });
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+      const res = await fetch(`${cfg.apiBase}${path}`, {
+        method: opts.method ?? 'GET',
+        headers,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+
+      if (requestEpoch !== this.ctx.getEpoch()) {
+        return { ok: false, status: null, kind: 'stale', message: 'Discarded response from previous tenant.' };
+      }
+      if (res.status === 401 || res.status === 403) {
+        if (!opts.skipAuthDrop) {
+          clearStoredApiKey();
+          this.ctx.onAuthFailure(res.status);
+        }
+        return {
+          ok: false,
+          status: res.status,
+          kind: 'auth',
+          message: 'Workspace API key rejected or missing required permissions.',
+        };
+      }
+      if (res.status === 404) {
+        return { ok: false, status: 404, kind: 'not_found', message: 'Resource not found.' };
+      }
+      if (res.status === 409) {
+        const body = isJsonResponse(res) ? await res.json().catch(() => null) : null;
+        const { message } = extractFieldErrors(body);
+        return { ok: false, status: 409, kind: 'conflict', message };
+      }
+      if (res.status === 422 || res.status === 400) {
+        const body = isJsonResponse(res) ? await res.json().catch(() => null) : null;
+        const parsed = extractFieldErrors(body);
+        return {
+          ok: false,
+          status: res.status,
+          kind: 'validation',
+          message: parsed.message,
+          fieldErrors: parsed.fieldErrors,
+        };
+      }
+      if (!res.ok) {
+        return { ok: false, status: res.status, kind: 'network', message: `Server error (${res.status}). Retry shortly.` };
+      }
+
+      if (opts.expectText) {
+        const text = await res.text();
+        if (requestEpoch !== this.ctx.getEpoch()) {
+          return { ok: false, status: null, kind: 'stale', message: 'Discarded stale text response.' };
+        }
+        return { ok: true, data: text as unknown as T };
+      }
+
+      if (!isJsonResponse(res)) {
+        return { ok: false, status: res.status, kind: 'network', message: 'Unexpected non-JSON response from backend.' };
+      }
+      const data = (await res.json()) as T;
+      if (requestEpoch !== this.ctx.getEpoch()) {
+        return { ok: false, status: null, kind: 'stale', message: 'Discarded stale response.' };
+      }
+      return { ok: true, data };
+    } catch {
+      if (requestEpoch !== this.ctx.getEpoch()) {
+        return { ok: false, status: null, kind: 'stale', message: 'Discarded stale error.' };
+      }
+      if (controller.signal.aborted) {
+        return { ok: false, status: null, kind: 'aborted', message: 'Request cancelled.' };
+      }
+      return { ok: false, status: null, kind: 'network', message: 'Backend unreachable. Check connection and retry.' };
+    } finally {
+      window.clearTimeout(timer);
+      sessionSig.removeEventListener('abort', onAbort);
+      opts.signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /**
+   * Resolves LIVE vs DEMO strictly:
+   * LIVE only if /api/health succeeds AND authenticated GET /api/v1/rl/policy returns 2xx.
+   * Does not persist rejected keys.
+   */
+  async probeConnection(tenantId: string, candidateApiKey?: string): Promise<
+    | { status: 'live'; hostLabel: string; apiBase: string; wsBase: string; tenantId: string }
+    | { status: 'auth_error'; httpStatus: 401 | 403; hostLabel: string }
+    | { status: 'unreachable'; hostLabel: string; staticHost: boolean }
+  > {
+    const cfg = resolveBackendConfig(tenantId);
+    if (!cfg.shouldProbe) {
+      return { status: 'unreachable', hostLabel: 'demo', staticHost: true };
+    }
+    const healthy = await probeBackendHealth(cfg.apiBase, this.ctx.getSessionSignal());
+    if (!healthy) {
+      return { status: 'unreachable', hostLabel: cfg.hostLabel, staticHost: false };
+    }
+    const probeRes = await this.request<Record<string, unknown>>('/api/v1/rl/policy', {
+      tenantOverride: tenantId,
+      apiKeyOverride: candidateApiKey !== undefined ? candidateApiKey : getStoredApiKey(),
+      skipAuthDrop: true,
+    });
+    if (!probeRes.ok) {
+      if (probeRes.kind === 'auth' && (probeRes.status === 401 || probeRes.status === 403)) {
+        return { status: 'auth_error', httpStatus: probeRes.status, hostLabel: cfg.hostLabel };
+      }
+      return { status: 'unreachable', hostLabel: cfg.hostLabel, staticHost: false };
+    }
+    return {
+      status: 'live',
+      hostLabel: cfg.hostLabel,
+      apiBase: cfg.apiBase,
+      wsBase: cfg.wsBase,
+      tenantId,
+    };
+  }
+
+  // ---- View 1: Overview & Incidents ----
+
+  async getStats(signal?: AbortSignal): Promise<ApiOutcome<DashboardStats>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = this.ctx.getDemoState();
+      return {
+        ok: true,
+        data: {
+          ...demo.stats,
+          alert_tier_breakdown: {
+            CRITICAL: demo.incidents.filter((i) => i.severity === 'CRITICAL').length,
+            HIGH: demo.incidents.filter((i) => i.severity === 'HIGH').length,
+            SUSPICIOUS: demo.incidents.filter((i) => i.severity === 'SUSPICIOUS').length,
+            NOISE: demo.stats.severity_breakdown.low ?? 0,
+          },
+        },
+      };
+    }
+    const res = await this.request<DashboardStats>('/api/dashboard/stats', { signal });
+    if (!res.ok) return res;
+    const total = res.data.total_events || 0;
+    const low = res.data.severity_breakdown?.low ?? 0;
+    return {
+      ok: true,
+      data: {
+        ...res.data,
+        noise_filtered_ratio: total > 0 ? low / total : 0,
+      },
+    };
+  }
+
+  async listIncidents(
+    params: { severity?: string; status?: string; search?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<ApiOutcome<Incident[]>> {
+    const filterClient = (items: Incident[]): Incident[] => {
+      const q = (params.search || '').trim().toLowerCase();
+      return items.filter((it) => {
+        if (params.severity && params.severity !== 'ALL' && it.severity !== params.severity) return false;
+        if (params.status && params.status !== 'ALL' && it.status !== params.status) return false;
+        if (!q) return true;
+        return (
+          it.attacker_ip.toLowerCase().includes(q) ||
+          it.summary.toLowerCase().includes(q) ||
+          it.id.toLowerCase().includes(q) ||
+          it.mitre_techniques.some((m) => m.toLowerCase().includes(q))
+        );
+      });
+    };
+
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: filterClient(this.ctx.getDemoState().incidents) };
+    }
+    const qs = new URLSearchParams({ page_size: '100' });
+    if (params.severity && params.severity !== 'ALL' && params.severity !== 'NOISE') {
+      qs.set('severity', params.severity);
+    }
+    if (params.status && params.status !== 'ALL') {
+      qs.set('status', params.status);
+    }
+    const res = await this.request<{ items: Incident[] }>(`/api/v1/incidents?${qs.toString()}`, { signal });
+    if (!res.ok) return res;
+    return { ok: true, data: filterClient(res.data.items || []) };
+  }
+
+  async getIncidentDetail(id: string, signal?: AbortSignal): Promise<ApiOutcome<Incident>> {
+    if (this.ctx.getMode() === 'demo') {
+      const found = this.ctx.getDemoState().incidents.find((i) => i.id === id);
+      if (!found) return { ok: false, status: 404, kind: 'not_found', message: 'Incident not found.' };
+      return { ok: true, data: { ...found, timeline: [...(found.timeline || [])] } };
+    }
+    return this.request<Incident>(`/api/v1/incidents/${encodeURIComponent(id)}`, { signal });
+  }
+
+  async updateIncidentStatus(id: string, status: IncidentStatus): Promise<ApiOutcome<Incident>> {
+    if (this.ctx.getMode() === 'demo') {
+      const found = this.ctx.getDemoState().incidents.find((i) => i.id === id);
+      if (!found) return { ok: false, status: 404, kind: 'not_found', message: 'Incident not found.' };
+      found.status = status;
+      found.updated_at = new Date().toISOString();
+      return { ok: true, data: { ...found } };
+    }
+    return this.request<Incident>(`/api/v1/incidents/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { status },
+    });
+  }
+
+  // ---- View 2: Breadcrumb Graph ----
+
+  async getBreadcrumbGraph(signal?: AbortSignal): Promise<ApiOutcome<BreadcrumbGraph>> {
+    if (this.ctx.getMode() === 'demo') {
+      const g = this.ctx.getDemoState().graph;
+      const summary = {
+        node_count: g.nodes.length,
+        edge_count: g.edges.length,
+        active_edges: g.edges.filter((e) => e.status === 'active').length,
+        triggered_edges: g.edges.filter((e) => e.status === 'triggered').length,
+        revoked_edges: g.edges.filter((e) => e.status === 'revoked').length,
+        total_triggers: g.edges.reduce((acc, e) => acc + e.trigger_count, 0),
+        incident_count: g.summary.incident_count,
+      };
+      return { ok: true, data: { ...g, summary } };
+    }
+    const res = await this.request<BreadcrumbGraph>('/api/v1/breadcrumbs/graph?include_unlinked_assets=true', { signal });
+    if (!res.ok) return res;
+    // Populate safe placeholder previews (backend /graph does not return artifact.content)
+    const edges = (res.data.edges || []).map((edge) => ({
+      ...edge,
+      artifact_preview:
+        edge.artifact_preview ||
+        buildLureArtifactPreview(edge.artifact_type, edge.placement_path, edge.token_value_masked || 'masked_••••', edge.target_asset_id),
+    }));
+    return { ok: true, data: { ...res.data, edges } };
+  }
+
+  async createBreadcrumb(input: BreadcrumbCreateInput): Promise<ApiOutcome<BreadcrumbEdge>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = this.ctx.getDemoState();
+      let tokenId = input.honeytoken_id || '';
+      let masked = 'demo_ht_••••';
+      let tokenType = 'database_credential';
+      if (input.generate_honeytoken) {
+        const minted = mintDemoHoneytoken(
+          demo.tenantId,
+          input.target_asset_id,
+          input.generate_honeytoken.token_type,
+          input.generate_honeytoken.name,
+        );
+        demo.honeytokens.unshift(minted.meta);
+        tokenId = minted.meta.token_id;
+        masked = minted.meta.token_value_masked;
+        tokenType = minted.meta.token_type;
+      } else {
+        const existing = demo.honeytokens.find((h) => h.token_id === tokenId);
+        if (existing) {
+          masked = existing.token_value_masked;
+          tokenType = existing.token_type;
+        }
+      }
+      const edge: BreadcrumbEdge = {
+        id: `bc-demo-${Date.now().toString(36)}`,
+        source: input.source_asset_id,
+        target: input.target_asset_id,
+        source_asset_id: input.source_asset_id,
+        target_asset_id: input.target_asset_id,
+        honeytoken_id: tokenId,
+        honeytoken_type: tokenType,
+        token_value_masked: masked,
+        placement_path: input.placement_path,
+        description: input.description || 'Cross-service breadcrumb link',
+        status: 'active',
+        trigger_count: 0,
+        artifact_type: input.artifact_format === 'db_backup_conf' ? 'db_backup_conf' : 'env_file',
+        created_at: new Date().toISOString(),
+        last_triggered_at: null,
+        artifact_preview: buildLureArtifactPreview(input.artifact_format, input.placement_path, masked, input.target_asset_id),
+      };
+      demo.graph.edges.push(edge);
+      return { ok: true, data: edge };
+    }
+    const res = await this.request<Record<string, unknown>>('/api/v1/breadcrumbs', {
+      method: 'POST',
+      body: input,
+    });
+    if (!res.ok) return res;
+    const artifact = (res.data.artifact || {}) as Record<string, unknown>;
+    return {
+      ok: true,
+      data: {
+        id: String(res.data.id),
+        source: String(res.data.source_asset_id),
+        target: String(res.data.target_asset_id),
+        source_asset_id: String(res.data.source_asset_id),
+        target_asset_id: String(res.data.target_asset_id),
+        honeytoken_id: String(res.data.honeytoken_id),
+        honeytoken_type: typeof res.data.honeytoken_type === 'string' ? res.data.honeytoken_type : null,
+        token_value_masked: typeof res.data.honeytoken_value_masked === 'string' ? res.data.honeytoken_value_masked : null,
+        placement_path: String(res.data.placement_path),
+        description: typeof res.data.description === 'string' ? res.data.description : null,
+        status: (res.data.status as BreadcrumbEdge['status']) || 'active',
+        trigger_count: Number(res.data.trigger_count || 0),
+        artifact_type: typeof artifact.artifact_type === 'string' ? artifact.artifact_type : null,
+        created_at: typeof res.data.created_at === 'string' ? res.data.created_at : null,
+        last_triggered_at: null,
+        artifact_preview: buildLureArtifactPreview(
+          typeof artifact.artifact_type === 'string' ? artifact.artifact_type : null,
+          String(res.data.placement_path),
+          typeof res.data.honeytoken_value_masked === 'string' ? res.data.honeytoken_value_masked : 'masked_••••',
+          String(res.data.target_asset_id),
+        ),
+      },
+    };
+  }
+
+  async revokeBreadcrumb(linkId: string): Promise<ApiOutcome<{ id: string; action: string }>> {
+    if (this.ctx.getMode() === 'demo') {
+      const edge = this.ctx.getDemoState().graph.edges.find((e) => e.id === linkId);
+      if (!edge) return { ok: false, status: 404, kind: 'not_found', message: 'Breadcrumb link not found.' };
+      edge.status = 'revoked';
+      return { ok: true, data: { id: linkId, action: 'revoked' } };
+    }
+    return this.request<{ id: string; action: string }>(
+      `/api/v1/breadcrumbs/${encodeURIComponent(linkId)}?hard=false`,
+      { method: 'DELETE' },
+    );
+  }
+
+  // ---- View 3: Adaptive RL ----
+
+  async getRLPolicy(signal?: AbortSignal): Promise<ApiOutcome<RLPolicy>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: { ...this.ctx.getDemoState().rlPolicy } };
+    }
+    const res = await this.request<Omit<RLPolicy, 'exploration_alpha_min' | 'exploration_alpha_max'>>(
+      '/api/v1/rl/policy',
+      { signal },
+    );
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      data: {
+        ...res.data,
+        exploration_alpha_min: 0.0,
+        exploration_alpha_max: 5.0,
+      },
+    };
+  }
+
+  async patchRLPolicy(patch: RLPolicyPatch): Promise<ApiOutcome<RLPolicy>> {
+    if (this.ctx.getMode() === 'demo') {
+      const p = this.ctx.getDemoState().rlPolicy;
+      if (patch.execution_mode !== undefined) p.execution_mode = patch.execution_mode;
+      if (patch.exploration_alpha !== undefined) p.exploration_alpha = patch.exploration_alpha;
+      if (patch.online_learning_enabled !== undefined) p.online_learning_enabled = patch.online_learning_enabled;
+      p.updated_at = new Date().toISOString();
+      return { ok: true, data: { ...p } };
+    }
+    const res = await this.request<Omit<RLPolicy, 'exploration_alpha_min' | 'exploration_alpha_max'>>(
+      '/api/v1/rl/policy',
+      { method: 'PATCH', body: patch },
+    );
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      data: {
+        ...res.data,
+        exploration_alpha_min: 0.0,
+        exploration_alpha_max: 5.0,
+      },
+    };
+  }
+
+  async listRLDecisions(signal?: AbortSignal): Promise<ApiOutcome<RLDecision[]>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: [...this.ctx.getDemoState().rlDecisions] };
+    }
+    const res = await this.request<{ items: Array<Record<string, unknown>> }>(
+      '/api/v1/rl/decisions?page_size=50',
+      { signal },
+    );
+    if (!res.ok) return res;
+    const mapped: RLDecision[] = (res.data.items || []).map((item) => {
+      const snapshot = (item.state_snapshot || {}) as Record<string, unknown>;
+      const serviceRaw = String(snapshot.asset_type || item.asset_id || 'decoy');
+      return {
+        decision_id: String(item.decision_id),
+        tenant_id: String(item.tenant_id),
+        session_id: String(item.session_id),
+        asset_id: typeof item.asset_id === 'string' ? item.asset_id : null,
+        service: normalizeServiceLabel(serviceRaw),
+        policy_version: String(item.policy_version || 'linucb-v2'),
+        policy_type: String(item.policy_type || 'linucb_v2'),
+        execution_mode: (item.execution_mode as RLDecision['execution_mode']) || 'shadow',
+        recommended_action_id: Number(item.recommended_action_id || 0),
+        recommended_action: String(item.recommended_action || ''),
+        executed_action_id: Number(item.executed_action_id || 0),
+        executed_action: String(item.executed_action || ''),
+        guardrail_override: Boolean(item.guardrail_override),
+        guardrail_reason: typeof item.guardrail_reason === 'string' ? item.guardrail_reason : null,
+        ineligible_reasons: (item.ineligible_reasons || {}) as Record<string, string>,
+        action_scores: (item.action_scores || {}) as Record<string, number>,
+        confidence: Number(item.confidence || 0),
+        reasoning: String(item.reasoning || ''),
+        created_at: String(item.created_at || new Date().toISOString()),
+      };
+    });
+    return { ok: true, data: mapped };
+  }
+
+  // ---- View 4: Containment & Zero-Hardware Deploy ----
+
+  async getBlocklist(format: BlocklistFormat, signal?: AbortSignal): Promise<ApiOutcome<BlocklistFeedPayload>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: renderDemoBlocklist(this.ctx.getDemoState(), format) };
+    }
+    const res = await this.request<string>(`/api/v1/threat-intel/blocklist?format=${format}`, {
+      signal,
+      expectText: true,
+    });
+    if (!res.ok) return res;
+    if (format === 'text') {
+      const lines = res.data.split(/\r?\n/).filter((l) => l.trim() && !l.startsWith('#'));
+      return { ok: true, data: { format, raw: res.data, count: lines.length } };
+    }
+    try {
+      const parsed = JSON.parse(res.data) as Record<string, unknown>;
+      const formatted = JSON.stringify(parsed, null, 2);
+      if (format === 'json') {
+        const entries = Array.isArray(parsed.entries) ? (parsed.entries as BlocklistFeedPayload['entries']) : [];
+        return { ok: true, data: { format, raw: formatted, count: Number(parsed.count ?? entries?.length ?? 0), entries } };
+      }
+      const objects = Array.isArray(parsed.objects) ? parsed.objects : [];
+      return { ok: true, data: { format, raw: formatted, count: objects.length } };
+    } catch {
+      return { ok: true, data: { format, raw: res.data, count: 0 } };
+    }
+  }
+
+  async listBlocklistRules(signal?: AbortSignal): Promise<ApiOutcome<BlocklistRule[]>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: [...this.ctx.getDemoState().blocklistRules] };
+    }
+    return this.request<BlocklistRule[]>('/api/v1/threat-intel/rules', { signal });
+  }
+
+  async createBlocklistRule(input: BlocklistRuleCreateInput): Promise<ApiOutcome<BlocklistRule>> {
+    const expires_at =
+      input.ttl_hours && input.ttl_hours > 0
+        ? new Date(Date.now() + input.ttl_hours * 3600_000).toISOString()
+        : undefined;
+    if (this.ctx.getMode() === 'demo') {
+      const demo = this.ctx.getDemoState();
+      const rule: BlocklistRule = {
+        rule_id: `rule-demo-${Date.now().toString(36)}`,
+        tenant_id: demo.tenantId,
+        rule_type: input.rule_type,
+        cidr_or_ip: input.cidr_or_ip.trim(),
+        reason: input.reason || null,
+        expires_at: expires_at || null,
+        created_at: new Date().toISOString(),
+      };
+      demo.blocklistRules.unshift(rule);
+      return { ok: true, data: rule };
+    }
+    return this.request<BlocklistRule>('/api/v1/threat-intel/rules', {
+      method: 'POST',
+      body: {
+        rule_type: input.rule_type,
+        cidr_or_ip: input.cidr_or_ip.trim(),
+        reason: input.reason || undefined,
+        expires_at,
+      },
+    });
+  }
+
+  async deleteBlocklistRule(ruleId: string): Promise<ApiOutcome<{ rule_id: string }>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = this.ctx.getDemoState();
+      demo.blocklistRules = demo.blocklistRules.filter((r) => r.rule_id !== ruleId);
+      return { ok: true, data: { rule_id: ruleId } };
+    }
+    return this.request<{ rule_id: string }>(`/api/v1/threat-intel/rules/${encodeURIComponent(ruleId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async listFeedTokens(signal?: AbortSignal): Promise<ApiOutcome<FeedToken[]>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: [...this.ctx.getDemoState().feedTokens] };
+    }
+    return this.request<FeedToken[]>('/api/v1/threat-intel/feed-tokens', { signal });
+  }
+
+  async mintFeedToken(name: string, expiresInDays = 90): Promise<ApiOutcome<MintedTokenResult<FeedToken>>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = this.ctx.getDemoState();
+      const minted = mintDemoFeedToken(name, demo.tenantId);
+      demo.feedTokens.unshift(minted.meta);
+      return { ok: true, data: minted };
+    }
+    const res = await this.request<FeedToken & { token: string }>('/api/v1/threat-intel/feed-tokens', {
+      method: 'POST',
+      body: { name, expires_in_days: expiresInDays },
+    });
+    if (!res.ok) return res;
+    const { token, ...meta } = res.data;
+    return { ok: true, data: { meta, rawSecret: token || '' } };
+  }
+
+  async revokeFeedToken(tokenId: string): Promise<ApiOutcome<FeedToken>> {
+    if (this.ctx.getMode() === 'demo') {
+      const found = this.ctx.getDemoState().feedTokens.find((t) => t.token_id === tokenId);
+      if (!found) return { ok: false, status: 404, kind: 'not_found', message: 'Feed token not found.' };
+      found.status = 'revoked';
+      return { ok: true, data: { ...found } };
+    }
+    // Contract Gap: backend uses POST .../revoke (no DELETE route)
+    return this.request<FeedToken>(`/api/v1/threat-intel/feed-tokens/${encodeURIComponent(tokenId)}/revoke`, {
+      method: 'POST',
+    });
+  }
+
+  async getSnippets(signal?: AbortSignal): Promise<ApiOutcome<ContainmentSnippets>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: buildDemoSnippets(this.ctx.getTenantId()) };
+    }
+    const res = await this.request<ContainmentSnippets>('/api/v1/threat-intel/snippets', { signal });
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      data: {
+        ...res.data,
+        snippets: {
+          ...res.data.snippets,
+          dns_cname: STATIC_DNS_CNAME_SNIPPET,
+        },
+      },
+    };
+  }
+
+  async generatePersonaBundle(
+    persona: BuiltinPersona,
+    environment: string,
+    includeRlScopes: boolean,
+  ): Promise<ApiOutcome<PersonaBundleResult>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = this.ctx.getDemoState();
+      const bundle = buildDemoBundle(persona, environment, demo.tenantId, includeRlScopes);
+      demo.ingestTokens.unshift(bundle.ingest_token);
+      return { ok: true, data: bundle };
+    }
+    const res = await this.request<Omit<PersonaBundleResult, 'raw_ingest_token'>>(
+      '/api/v1/deployments/generate-bundle',
+      {
+        method: 'POST',
+        body: { persona, environment, include_rl_scopes: includeRlScopes },
+      },
+    );
+    if (!res.ok) return res;
+    const rawIngest = extractIngestTokenFromYaml(res.data.docker_compose_yaml || '');
+    this.ctx.recordSessionIngestToken(res.data.ingest_token);
+    return {
+      ok: true,
+      data: {
+        ...res.data,
+        raw_ingest_token: rawIngest,
+      },
+    };
+  }
+
+  async listIngestTokens(): Promise<ApiOutcome<{ items: IngestTokenMeta[]; gapNote?: string }>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: { items: [...this.ctx.getDemoState().ingestTokens] } };
+    }
+    // Contract Gap: backend has no GET /api/v1/tokens/ingest list route
+    return {
+      ok: true,
+      data: {
+        items: this.ctx.getSessionIngestTokens(),
+        gapNote:
+          'Backend exposes POST /api/v1/tokens/ingest and POST .../revoke, with no GET list endpoint. Only tokens minted during this tab session appear here.',
+      },
+    };
+  }
+
+  async mintIngestToken(name: string, includeRlScopes = false): Promise<ApiOutcome<MintedTokenResult<IngestTokenMeta>>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = this.ctx.getDemoState();
+      const minted = mintDemoIngestToken(name, demo.tenantId, includeRlScopes);
+      demo.ingestTokens.unshift(minted.meta);
+      return { ok: true, data: minted };
+    }
+    const res = await this.request<IngestTokenMeta & { token: string }>('/api/v1/tokens/ingest', {
+      method: 'POST',
+      body: { name, include_rl_scopes: includeRlScopes },
+    });
+    if (!res.ok) return res;
+    const { token, ...meta } = res.data;
+    this.ctx.recordSessionIngestToken({ ...meta, token_prefix: maskTokenPrefix(meta.token_prefix, 'drishti_ing_') });
+    return { ok: true, data: { meta, rawSecret: token || '' } };
+  }
+
+  async revokeIngestToken(tokenId: string): Promise<ApiOutcome<IngestTokenMeta>> {
+    if (this.ctx.getMode() === 'demo') {
+      const found = this.ctx.getDemoState().ingestTokens.find((t) => t.id === tokenId);
+      if (!found) return { ok: false, status: 404, kind: 'not_found', message: 'Ingest token not found.' };
+      found.status = 'revoked';
+      return { ok: true, data: { ...found } };
+    }
+    // Contract Gap: backend uses POST .../revoke (no DELETE route)
+    const res = await this.request<IngestTokenMeta>(
+      `/api/v1/tokens/ingest/${encodeURIComponent(tokenId)}/revoke`,
+      { method: 'POST' },
+    );
+    if (res.ok) {
+      this.ctx.recordSessionIngestToken(res.data);
+    }
+    return res;
+  }
+
+  // ---- View 5: Assets, Honeytokens & HMAC Webhooks ----
+
+  async listAssets(signal?: AbortSignal): Promise<ApiOutcome<DecoyAssetView[]>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: [...this.ctx.getDemoState().assets] };
+    }
+    const [assetsRes, depRes] = await Promise.all([
+      this.request<{ items: Array<Record<string, unknown>> }>('/api/assets?page_size=100', { signal }),
+      this.request<{ items: Array<Record<string, unknown>> }>('/api/deployments?page_size=100', { signal }),
+    ]);
+    if (!assetsRes.ok) return assetsRes;
+    const depsByAsset = new Map<string, Record<string, unknown>>();
+    if (depRes.ok) {
+      for (const dep of depRes.data.items || []) {
+        if (typeof dep.asset_id === 'string') {
+          depsByAsset.set(dep.asset_id, dep);
+        }
+      }
+    }
+    const items: DecoyAssetView[] = (assetsRes.data.items || []).map((a) => {
+      const assetId = String(a.asset_id);
+      const dep = depsByAsset.get(assetId);
+      return {
+        asset_id: assetId,
+        tenant_id: String(a.tenant_id),
+        name: String(a.name),
+        asset_type: String(a.asset_type),
+        service: normalizeServiceLabel(String(a.asset_type)),
+        environment: String(a.environment || 'production'),
+        status: String(a.status || 'active'),
+        heartbeat_status: dep ? String(dep.status || 'registered') : String(a.status || 'inactive'),
+        last_heartbeat_at: dep && typeof dep.last_heartbeat_at === 'string' ? dep.last_heartbeat_at : null,
+        hostname: dep && typeof dep.hostname === 'string' ? dep.hostname : null,
+        port: dep && typeof dep.port === 'number' ? dep.port : null,
+        deployment_id: dep && typeof dep.deployment_id === 'string' ? dep.deployment_id : null,
+      };
+    });
+    return { ok: true, data: items };
+  }
+
+  async listHoneytokens(signal?: AbortSignal): Promise<ApiOutcome<Honeytoken[]>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: [...this.ctx.getDemoState().honeytokens] };
+    }
+    const res = await this.request<{ items: Honeytoken[] }>('/api/honeytokens?page_size=100', { signal });
+    if (!res.ok) return res;
+    return { ok: true, data: res.data.items || [] };
+  }
+
+  async createHoneytoken(input: HoneytokenCreateInput): Promise<ApiOutcome<MintedTokenResult<Honeytoken>>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = this.ctx.getDemoState();
+      const minted = mintDemoHoneytoken(demo.tenantId, input.asset_id, input.token_type, input.name);
+      demo.honeytokens.unshift(minted.meta);
+      return { ok: true, data: minted };
+    }
+    const res = await this.request<Honeytoken & { generated_credentials?: Record<string, unknown> }>(
+      '/api/honeytokens/generate',
+      { method: 'POST', body: input },
+    );
+    if (!res.ok) return res;
+    const { generated_credentials, ...meta } = res.data;
+    const rawSecret = generated_credentials ? JSON.stringify(generated_credentials) : '';
+    return { ok: true, data: { meta, rawSecret } };
+  }
+
+  async rotateHoneytoken(tokenId: string): Promise<ApiOutcome<MintedTokenResult<Honeytoken>>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = this.ctx.getDemoState();
+      const old = demo.honeytokens.find((h) => h.token_id === tokenId);
+      if (!old) return { ok: false, status: 404, kind: 'not_found', message: 'Honeytoken not found.' };
+      old.status = 'rotated';
+      old.updated_at = new Date().toISOString();
+      const minted = mintDemoHoneytoken(demo.tenantId, old.asset_id, old.token_type, `${old.name} (rotated)`);
+      demo.honeytokens.unshift(minted.meta);
+      return { ok: true, data: minted };
+    }
+    const res = await this.request<Honeytoken & { generated_credentials?: Record<string, unknown> }>(
+      `/api/honeytokens/${encodeURIComponent(tokenId)}/rotate`,
+      { method: 'POST' },
+    );
+    if (!res.ok) return res;
+    const { generated_credentials, ...meta } = res.data;
+    const rawSecret = generated_credentials ? JSON.stringify(generated_credentials) : '';
+    return { ok: true, data: { meta, rawSecret } };
+  }
+
+  async revokeHoneytoken(tokenId: string): Promise<ApiOutcome<Honeytoken>> {
+    if (this.ctx.getMode() === 'demo') {
+      const found = this.ctx.getDemoState().honeytokens.find((h) => h.token_id === tokenId);
+      if (!found) return { ok: false, status: 404, kind: 'not_found', message: 'Honeytoken not found.' };
+      found.status = 'revoked';
+      found.updated_at = new Date().toISOString();
+      return { ok: true, data: { ...found } };
+    }
+    return this.request<Honeytoken>(`/api/honeytokens/${encodeURIComponent(tokenId)}/revoke`, {
+      method: 'POST',
+    });
+  }
+
+  async listIntegrations(signal?: AbortSignal): Promise<ApiOutcome<IntegrationEndpoint[]>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: [...this.ctx.getDemoState().integrations] };
+    }
+    const res = await this.request<{ items: Array<Record<string, unknown>> }>('/api/integrations?page_size=100', { signal });
+    if (!res.ok) return res;
+    const items: IntegrationEndpoint[] = (res.data.items || []).map((it) => {
+      const meta = (it.config_metadata || {}) as Record<string, unknown>;
+      const rawFilters = Array.isArray(meta.event_filters) ? meta.event_filters.map(String) : ['incident.created', 'incident.escalated'];
+      return {
+        integration_id: String(it.integration_id),
+        tenant_id: String(it.tenant_id),
+        name: String(it.name),
+        integration_type: String(it.integration_type),
+        enabled: Boolean(it.enabled),
+        status: String(it.status),
+        endpoint_url: typeof meta.url === 'string' ? meta.url : undefined,
+        event_filters: rawFilters,
+        has_secret: Boolean(it.has_secret),
+        secret_masked: typeof it.secret_masked === 'string' ? it.secret_masked : null,
+        hmac_scheme: 'HMAC-SHA256',
+        last_validated_at: typeof it.last_validated_at === 'string' ? it.last_validated_at : null,
+        config_metadata: meta,
+      };
+    });
+    return { ok: true, data: items };
+  }
+
+  async listWebhookDeliveries(signal?: AbortSignal): Promise<ApiOutcome<WebhookDelivery[]>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: [...this.ctx.getDemoState().deliveries] };
+    }
+    const res = await this.request<{ items: WebhookDelivery[] }>('/api/webhooks/deliveries?page_size=50', { signal });
+    if (!res.ok) return res;
+    return { ok: true, data: res.data.items || [] };
+  }
+}

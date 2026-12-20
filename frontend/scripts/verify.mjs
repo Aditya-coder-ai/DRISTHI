@@ -12,8 +12,23 @@ const check = (cond, msg) => {
 
 const tokensCss = fs.readFileSync(path.join(root, 'src/styles/tokens.css'), 'utf8');
 const mainCss = fs.readFileSync(path.join(root, 'src/styles/main.css'), 'utf8');
+const dashboardCss = fs.readFileSync(path.join(root, 'src/styles/dashboard.css'), 'utf8');
+const dashboardHtml = fs.readFileSync(path.join(root, 'dashboard.html'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const contentTs = fs.readFileSync(path.join(root, 'src/config/content.ts'), 'utf8');
+
+function walkTs(dir, base = root) {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkTs(full, base));
+    else if (entry.name.endsWith('.ts')) out.push(path.relative(base, full).replace(/\\/g, '/'));
+  }
+  return out;
+}
+
+const dashboardTsFiles = walkTs(path.join(root, 'src/dashboard'));
 
 // 1. Locked core palette & typography tokens
 const requiredTokens = [
@@ -37,13 +52,54 @@ for (const t of requiredTokens) {
 const hexInMain = mainCss.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
 check(hexInMain.length === 0, `Zero raw hex literals in main.css (found ${hexInMain.length})`);
 
+// 2b. Strict palette-only checks for Phase 4 dashboard files
+const rawColorRe = /(#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\()/gi;
+const stripCssComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '');
+const dashCssClean = stripCssComments(dashboardCss);
+const dashCssColors = dashCssClean.match(rawColorRe) || [];
+check(dashCssColors.length === 0, `Zero raw hex/rgb/hsl literals in dashboard.css (found ${dashCssColors.length})`);
+check(!/:root\s*\{/.test(dashCssClean), 'dashboard.css does not redeclare :root tokens');
+
+const dashHtmlColors = dashboardHtml.match(rawColorRe) || [];
+check(dashHtmlColors.length === 0, `Zero raw hex/rgb/hsl literals in dashboard.html (found ${dashHtmlColors.length})`);
+
+let dashTsColorHits = 0;
+let dashLocalStorageHits = 0;
+let dashWingspanHits = 0;
+for (const rel of ['dashboard.html', 'src/styles/dashboard.css', 'src/lib/bridgeCore.ts', ...dashboardTsFiles]) {
+  const raw = fs.readFileSync(path.join(root, rel), 'utf8');
+  if (rel.endsWith('.ts')) {
+    const codeOnly = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    // Ignore URL hash strings like #overview while catching hex colors
+    const colorMatches = codeOnly.match(/(#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\()/gi) || [];
+    if (colorMatches.length) {
+      dashTsColorHits += colorMatches.length;
+      errors.push(`Raw color literal(s) in ${rel}: ${colorMatches.join(', ')}`);
+    }
+    if (/\blocalStorage\b/.test(codeOnly)) {
+      dashLocalStorageHits += 1;
+      errors.push(`Forbidden localStorage usage in ${rel}`);
+    }
+  }
+  if (/wingspan/i.test(raw)) {
+    dashWingspanHits += 1;
+    errors.push(`Leftover "wingspan" string in ${rel}`);
+  }
+}
+check(dashTsColorHits === 0, 'Zero raw hex/rgb/hsl literals in dashboard TS files');
+check(dashLocalStorageHits === 0, 'Zero localStorage references in dashboard or bridgeCore');
+check(dashWingspanHits === 0, 'Zero leftover "wingspan" strings in dashboard HTML/CSS/TS (including comments)');
+
 // 3. No leftover Wingspan / email-API strings outside the required hosted media URL path
 const srcFiles = [
   'index.html',
+  'dashboard.html',
   'src/styles/tokens.css',
   'src/styles/main.css',
+  'src/styles/dashboard.css',
   'src/main.ts',
   'src/vite-env.d.ts',
+  'src/lib/bridgeCore.ts',
   'src/lib/liveBridge.ts',
   'src/config/content.ts',
   'src/utils/dom.ts',
@@ -55,6 +111,7 @@ const srcFiles = [
   'src/components/render.ts',
   'src/webgl/shader.ts',
   'src/webgl/stage.ts',
+  ...dashboardTsFiles,
 ];
 
 const forbiddenPatterns = [
@@ -76,6 +133,7 @@ const forbiddenPatterns = [
   /ghp_/,
   /AKIA[0-9A-Z]{8,}/,
   /BEGIN [A-Z ]*PRIVATE KEY/,
+  /drishti_(ing|edl)_[A-Za-z0-9]{16,}/,
   /ALL SYSTEMS FLYING/i,
 ];
 
@@ -118,10 +176,11 @@ for (const svc of ['ssh-honeypot', 'ftp-honeypot', 'web-honeypot', 'db-honeypot'
 // 5. Dist output verification
 const distDir = path.join(root, 'dist');
 check(fs.existsSync(path.join(distDir, 'index.html')), 'dist/index.html exists');
+check(fs.existsSync(path.join(distDir, 'dashboard.html')), 'dist/dashboard.html exists');
 const assetsDir = path.join(distDir, 'assets');
 const assets = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
-const jsFile = assets.find((f) => f.endsWith('.js'));
-const cssFile = assets.find((f) => f.endsWith('.css'));
+const jsFile = assets.find((f) => f.endsWith('.js') && !f.includes('dashboard'));
+const cssFile = assets.find((f) => f.endsWith('.css') && !f.includes('dashboard'));
 check(Boolean(jsFile && cssFile), `Built JS (${jsFile}) and CSS (${cssFile}) exist`);
 
 if (jsFile && cssFile) {

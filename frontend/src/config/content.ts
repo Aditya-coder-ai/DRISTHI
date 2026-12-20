@@ -123,6 +123,7 @@ export const SITE = {
       { label: 'Deception', href: '#deception' },
       { label: 'Plans', href: '#plans' },
       { label: 'Docs', href: '#docs' },
+      { label: 'Console', href: './dashboard.html' },
     ] satisfies NavLink[],
     signin: 'Sign in',
     cta: 'Deploy a decoy',

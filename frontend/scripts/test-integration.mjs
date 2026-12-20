@@ -776,3 +776,259 @@ const jsonRes = (body, status = 200) => ({
   bridge.stop();
   console.log('PASS 14: restart() rejects invalid X-API-Key via /api/v1/threat-intel/snippets when /api/dashboard/stats is 200');
 }
+
+// ---- Phase 4 Dashboard Unit & Integration Tests ----
+const { DashboardStore } = await bundle('frontend/src/dashboard/store.ts');
+const { secretVault } = await bundle('frontend/src/dashboard/secretVault.ts');
+const { parseRoute } = await bundle('frontend/src/dashboard/router.ts');
+const { badge, classifyBadgeState, isValidIpv4OrCidr, validateBreadcrumbInput } = await bundle('frontend/src/dashboard/ui.ts');
+const { parseDashboardWsFrame } = await bundle('frontend/src/dashboard/wsClient.ts');
+const { createOverviewView } = await bundle('frontend/src/dashboard/views/overview.ts');
+const { createBreadcrumbsView } = await bundle('frontend/src/dashboard/views/breadcrumbs.ts');
+const { createRLView } = await bundle('frontend/src/dashboard/views/rl.ts');
+const { createContainmentView } = await bundle('frontend/src/dashboard/views/containment.ts');
+const { createAssetsView } = await bundle('frontend/src/dashboard/views/assets.ts');
+
+// 15. DEMO mode mounts & unmounts all 5 views with zero errors and mutations persist across switches
+{
+  makeEnv({ hostname: 'drishti.github.io', protocol: 'https:', host: 'drishti.github.io' });
+  class StubEl {
+    constructor() {
+      this.innerHTML = '';
+      this.textContent = '';
+      this.hidden = false;
+      this.disabled = false;
+      this.value = '';
+      this.dataset = {};
+      this.classList = { toggle() {}, add() {}, remove() {}, contains: () => false };
+    }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    addEventListener() {}
+    removeEventListener() {}
+    setAttribute() {}
+    removeAttribute() {}
+    focus() {}
+  }
+  const store = new DashboardStore();
+  await store.boot();
+  assert.equal(store.getState().mode, 'demo');
+
+  const overlay = { open() {}, close() {}, isOpen: () => false, getBody: () => new StubEl() };
+  const announce = () => {};
+  const views = [
+    createOverviewView({ store, drawer: overlay, announce }),
+    createBreadcrumbsView({ store, modal: overlay, announce }),
+    createRLView({ store, announce }),
+    createContainmentView({ store, modal: overlay, announce }),
+    createAssetsView({ store, modal: overlay, announce }),
+  ];
+
+  // Mount and unmount every view cleanly
+  for (const v of views) {
+    const container = new StubEl();
+    v.mount(container);
+    await flush();
+    assert.ok(container.innerHTML.length > 0, 'View must render markup on mount');
+    v.unmount();
+  }
+
+  // Verify in-memory mutations persist across view switches in DEMO mode
+  const incPatch = await store.api.updateIncidentStatus('inc-8fK2-001', 'resolved');
+  assert.equal(incPatch.ok, true);
+  assert.equal(incPatch.data.status, 'resolved');
+
+  const ruleAdd = await store.api.createBlocklistRule({ rule_type: 'block', cidr_or_ip: '203.0.113.99', reason: 'test' });
+  assert.equal(ruleAdd.ok, true);
+
+  const bcRevoke = await store.api.revokeBreadcrumb('bc-link-02');
+  assert.equal(bcRevoke.ok, true);
+
+  const rlPatch = await store.api.patchRLPolicy({ execution_mode: 'active', exploration_alpha: 0.5 });
+  assert.equal(rlPatch.ok, true);
+
+  const minted = await store.api.mintFeedToken('Test Poller');
+  assert.equal(minted.ok, true);
+
+  // Confirm mutations persisted after querying again
+  const incList = await store.api.listIncidents({});
+  assert.equal(incList.data.find((i) => i.id === 'inc-8fK2-001').status, 'resolved');
+  const rules = await store.api.listBlocklistRules();
+  assert.ok(rules.data.some((r) => r.cidr_or_ip === '203.0.113.99'));
+  const graph = await store.api.getBreadcrumbGraph();
+  assert.equal(graph.data.edges.find((e) => e.id === 'bc-link-02').status, 'revoked');
+  const pol = await store.api.getRLPolicy();
+  assert.equal(pol.data.execution_mode, 'active');
+  assert.equal(pol.data.exploration_alpha, 0.5);
+  const fToks = await store.api.listFeedTokens();
+  assert.ok(fToks.data.some((t) => t.name === 'Test Poller'));
+
+  store.destroy();
+  console.log('PASS 15: DEMO mode mounts/unmounts all 5 views cleanly and persists mutations across switches');
+}
+
+// 16. Live API client sends X-API-Key/X-Tenant-ID, rejects 401 without storing key, and isolates tenant switch
+{
+  const env = makeEnv();
+  const seenHeaders = [];
+  const slowResolvers = [];
+  globalThis.fetch = async (url, init) => {
+    seenHeaders.push({ url, headers: init?.headers || {}, signal: init?.signal });
+    if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+    if (url.endsWith('/api/v1/rl/policy')) {
+      if (init?.headers?.['X-API-Key'] === 'bad-key-test') return jsonRes({ detail: 'bad key' }, 401);
+      return jsonRes({
+        tenant_id: init?.headers?.['X-Tenant-ID'],
+        execution_mode: 'shadow',
+        policy_type: 'linucb_v2',
+        policy_version: 'linucb-v2',
+        max_lures_per_session: 2,
+        max_depth_increases_per_session: 2,
+        max_cross_service_baits_per_session: 1,
+        tarpit_min_ms: 300,
+        tarpit_max_ms: 800,
+        exploration_alpha: 0.35,
+        online_learning_enabled: false,
+        has_custom_model_state: false,
+        artifact_loaded: true,
+        evaluation_metrics: {},
+      });
+    }
+    if (url.includes('/api/v1/incidents')) {
+      return new Promise((resolve) => {
+        slowResolvers.push(() => resolve(jsonRes({ items: [{ id: 'stale-old-tenant' }] })));
+      });
+    }
+    return jsonRes({ items: [] });
+  };
+
+  const store = new DashboardStore();
+
+  // Rejected key must NOT be persisted
+  const authRes = await store.connectWorkspace('tenant-alpha', 'bad-key-test');
+  assert.equal(authRes.status, 'auth_error');
+  assert.equal(store.getState().mode, 'demo');
+  assert.equal(env.store.get('drishti_api_key'), undefined, 'Rejected API key must NEVER be stored in sessionStorage');
+
+  // Valid key connects LIVE and sends exact headers
+  const okRes = await store.connectWorkspace('tenant-alpha', 'valid-key-test');
+  assert.equal(okRes.status, 'connected');
+  assert.equal(store.getState().mode, 'live');
+  assert.equal(env.store.get('drishti_api_key'), 'valid-key-test');
+  const policyCall = seenHeaders.find((c) => c.url.endsWith('/api/v1/rl/policy') && c.headers['X-API-Key'] === 'valid-key-test');
+  assert.ok(policyCall);
+  assert.equal(policyCall.headers['X-Tenant-ID'], 'tenant-alpha');
+
+  // Start slow old-tenant request, push a toast, switch tenant -> abort + drop toast + discard late response
+  store.pushToast({ severity: 'HIGH', title: 'Old Tenant', message: 'should drop' });
+  const toastsSeen = [];
+  store.subscribeToasts((list) => toastsSeen.push(list.length));
+  const oldSignal = store.getSessionSignal();
+  const slowPromise = store.api.listIncidents({});
+  await flush();
+  assert.equal(oldSignal.aborted, false);
+
+  await store.connectWorkspace('tenant-beta', 'valid-key-test');
+  assert.equal(oldSignal.aborted, true, 'Tenant switch must abort in-flight session AbortController');
+  assert.equal(toastsSeen.at(-1), 0, 'Tenant switch must clear pending toasts');
+  while (slowResolvers.length) slowResolvers.shift()();
+  const lateResult = await slowPromise;
+  assert.equal(lateResult.ok, false);
+  assert.equal(lateResult.kind, 'stale', 'Late response from previous tenant must be discarded');
+
+  store.destroy();
+  console.log('PASS 16: Live client sends auth headers, blocks 401 key storage, aborts & discards stale tenant responses');
+}
+
+// 17. Breadcrumb validation rejects source === target and invalid placement paths
+{
+  const sameErrs = validateBreadcrumbInput({
+    sourceAssetId: 'ssh-decoy-01',
+    targetAssetId: 'ssh-decoy-01',
+    honeytokenId: 'ht-db-001',
+    placementPath: '/home/admin/.env',
+  });
+  assert.ok(sameErrs.target_asset_id, 'Must reject source === target');
+
+  const relErrs = validateBreadcrumbInput({
+    sourceAssetId: 'ssh-decoy-01',
+    targetAssetId: 'pg-decoy-02',
+    honeytokenId: 'ht-db-001',
+    placementPath: 'relative/.env',
+  });
+  assert.ok(relErrs.placement_path, 'Must reject relative placement paths');
+
+  const validErrs = validateBreadcrumbInput({
+    sourceAssetId: 'ssh-decoy-01',
+    targetAssetId: 'pg-decoy-02',
+    honeytokenId: 'ht-db-001',
+    placementPath: '/home/admin/.env',
+  });
+  assert.equal(Object.keys(validErrs).length, 0, 'Valid breadcrumb input must pass');
+  console.log('PASS 17: Breadcrumb validation rejects source === target and relative paths');
+}
+
+// 18. secretVault masks by default, reveals once, and clears DOM & references on clear/clearAll
+{
+  const node = { textContent: '' };
+  const handle = secretVault.store('drishti_edl_demo_unit', 'drishti_edl_••••••••');
+  secretVault.bindElement(handle.id, node);
+  assert.equal(node.textContent, 'drishti_edl_••••••••', 'Vault must render masked by default');
+
+  const firstReveal = secretVault.revealOnce(handle.id, node);
+  assert.equal(firstReveal, 'drishti_edl_demo_unit');
+  assert.equal(node.textContent, 'drishti_edl_demo_unit');
+
+  const secondReveal = secretVault.revealOnce(handle.id, node);
+  assert.equal(secondReveal, '', 'Second revealOnce() must return empty string');
+
+  let copied = '';
+  const didCopy = await secretVault.copySecret(handle.id, async (txt) => { copied = txt; return true; });
+  assert.equal(didCopy, true);
+  assert.equal(copied, 'drishti_edl_demo_unit');
+
+  secretVault.clear(handle.id);
+  assert.equal(node.textContent, '', 'clear() must wipe DOM node text');
+  assert.equal(secretVault.has(handle.id), false, 'clear() must drop vault entry');
+
+  const h2 = secretVault.store('drishti_ing_demo_unit', 'drishti_ing_••••••••');
+  secretVault.clearAll();
+  assert.equal(secretVault.has(h2.id), false, 'clearAll() must wipe all active vault entries');
+  console.log('PASS 18: secretVault masks by default, reveals once, copies, and clears on close/view change');
+}
+
+// 19. Strict IPv4/CIDR validation
+{
+  for (const good of ['203.0.113.50', '198.51.100.0/24', '192.0.2.15/32', '0.0.0.0/0']) {
+    assert.equal(isValidIpv4OrCidr(good), true, `Expected valid: ${good}`);
+  }
+  for (const bad of ['', '256.0.0.1', '203.0.113.50/33', '203.0.113', '203.0.113.01', '203.0.113.50/08', 'example.com', '2001:db8::1']) {
+    assert.equal(isValidIpv4OrCidr(bad), false, `Expected invalid: ${bad}`);
+  }
+  console.log('PASS 19: IPv4/CIDR validator accepts valid RFC 5737 rules and rejects malformed inputs');
+}
+
+// 20. Canonical badge() mapping, router fallback, and WS tenant frame filtering
+{
+  assert.equal(classifyBadgeState('CRITICAL'), 'critical');
+  assert.equal(classifyBadgeState('triggered'), 'critical');
+  assert.equal(classifyBadgeState('HIGH'), 'high');
+  assert.equal(classifyBadgeState('investigating'), 'high');
+  assert.equal(classifyBadgeState('active'), 'high');
+  assert.equal(classifyBadgeState('SUSPICIOUS'), 'suspicious');
+  assert.equal(classifyBadgeState('shadow'), 'suspicious');
+  for (const muted of ['NOISE', 'resolved', 'revoked', 'disabled', 'false_positive', 'expired', 'rotated']) {
+    assert.equal(classifyBadgeState(muted), 'muted', `Expected muted for ${muted}`);
+  }
+  const rendered = badge('CRITICAL');
+  assert.ok(rendered.includes('CRITICAL') && rendered.includes('soc-badge-critical'));
+  assert.equal(parseRoute('#unknown-route'), 'overview');
+  assert.equal(parseRoute('#containment'), 'containment');
+
+  const wrongTenantFrame = parseDashboardWsFrame(
+    JSON.stringify({ type: 'NEW_EVENT', data: { tenant_id: 'other-tenant', source_ip: '203.0.113.50', event_type: 'probe' } }),
+    'tenant-apex-001',
+  );
+  assert.equal(wrongTenantFrame, null, 'WS parser must drop frames belonging to another tenant');
+  console.log('PASS 20: Canonical badge(), unknown-hash fallback, and WS tenant frame guard verified');
+}
