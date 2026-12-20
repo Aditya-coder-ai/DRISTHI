@@ -1,6 +1,7 @@
 /**
- * Hash-based router for the DRISHTI Operator SOC Dashboard.
+ * Hash-based async router for the DRISHTI Operator SOC Dashboard.
  * Unknown hashes deterministically fall back to #overview.
+ * Sequence guard prevents stale lazy-loaded views from mounting after rapid route changes.
  */
 
 export type RouteId = 'overview' | 'intelligence' | 'breadcrumbs' | 'rl' | 'containment' | 'assets';
@@ -19,6 +20,8 @@ export interface ViewHandle {
   unmount(): void;
 }
 
+export type ViewLoader = () => Promise<ViewHandle>;
+
 export function parseRoute(hash: string): RouteId {
   const cleaned = hash.replace(/^#/, '').split('?')[0].trim().toLowerCase();
   if ((VALID_ROUTES as readonly string[]).includes(cleaned)) {
@@ -29,24 +32,33 @@ export function parseRoute(hash: string): RouteId {
 
 export class DashboardRouter {
   private readonly root: HTMLElement;
-  private readonly factories: Record<RouteId, () => ViewHandle>;
+  private readonly loaders: Record<RouteId, ViewLoader>;
+  private readonly prefetchers: Partial<Record<RouteId, () => Promise<unknown>>>;
   private readonly onRouteChange?: (route: RouteId) => void;
   private activeRoute: RouteId | null = null;
   private activeView: ViewHandle | null = null;
   private started = false;
+  private navSeq = 0;
 
   constructor(
     root: HTMLElement,
-    factories: Record<RouteId, () => ViewHandle>,
+    loaders: Record<RouteId, ViewLoader>,
     onRouteChange?: (route: RouteId) => void,
+    prefetchers: Partial<Record<RouteId, () => Promise<unknown>>> = {},
   ) {
     this.root = root;
-    this.factories = factories;
+    this.loaders = loaders;
     this.onRouteChange = onRouteChange;
+    this.prefetchers = prefetchers;
   }
 
   getActiveRoute(): RouteId | null {
     return this.activeRoute;
+  }
+
+  prefetch(route: RouteId): void {
+    const fn = this.prefetchers[route];
+    if (fn) void fn().catch(() => undefined);
   }
 
   start(): void {
@@ -68,6 +80,7 @@ export class DashboardRouter {
   stop(): void {
     if (!this.started) return;
     this.started = false;
+    this.navSeq += 1;
     window.removeEventListener('hashchange', this.handleHashChange);
     if (this.activeView) {
       this.activeView.unmount();
@@ -103,9 +116,20 @@ export class DashboardRouter {
     }
     this.root.innerHTML = '';
     this.activeRoute = route;
-    const nextView = this.factories[route]();
-    this.activeView = nextView;
-    nextView.mount(this.root);
     this.onRouteChange?.(route);
+
+    const seq = ++this.navSeq;
+    void this.loaders[route]()
+      .then((nextView) => {
+        if (!this.started || seq !== this.navSeq) {
+          return;
+        }
+        this.activeView = nextView;
+        nextView.mount(this.root);
+      })
+      .catch(() => {
+        if (!this.started || seq !== this.navSeq) return;
+        this.root.innerHTML = '<div class="soc-error" role="alert"><p>Failed to load view module. Refresh to retry.</p></div>';
+      });
   }
 }

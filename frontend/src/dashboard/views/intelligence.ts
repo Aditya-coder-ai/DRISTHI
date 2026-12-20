@@ -5,7 +5,6 @@
  */
 
 import { escHtml } from '../../utils/dom';
-import { openAttackerDossier } from '../attackerDossier';
 import { extractRuleIdsFromEvidence, redactIntelText, redactIntelValue } from '../redaction';
 import type { RouteId, ViewHandle } from '../router';
 import type { DashboardStore } from '../store';
@@ -498,13 +497,15 @@ export function createIntelligenceView(deps: IntelligenceDeps): ViewHandle {
         const attackerId = btn.dataset.chainDossier || '';
         const ip = btn.dataset.chainIp || '';
         if (!attackerId) return;
-        void openAttackerDossier({
-          store: deps.store,
-          drawer: deps.drawer,
-          announce: deps.announce,
-          attackerId,
-          sourceIpHint: ip,
-        });
+        void import('../attackerDossier').then(({ openAttackerDossier }) =>
+          openAttackerDossier({
+            store: deps.store,
+            drawer: deps.drawer,
+            announce: deps.announce,
+            attackerId,
+            sourceIpHint: ip,
+          }),
+        );
       });
     });
   };
@@ -644,13 +645,15 @@ export function createIntelligenceView(deps: IntelligenceDeps): ViewHandle {
 
     body.querySelector('[data-alert-dossier-btn]')?.addEventListener('click', () => {
       if (!alert.attacker_id) return;
-      void openAttackerDossier({
-        store: deps.store,
-        drawer: deps.drawer,
-        announce: deps.announce,
-        attackerId: alert.attacker_id,
-        sourceIpHint: alert.source_ip,
-      });
+      void import('../attackerDossier').then(({ openAttackerDossier }) =>
+        openAttackerDossier({
+          store: deps.store,
+          drawer: deps.drawer,
+          announce: deps.announce,
+          attackerId: alert.attacker_id!,
+          sourceIpHint: alert.source_ip,
+        }),
+      );
     });
 
     const form = body.querySelector<HTMLFormElement>('[data-alert-patch-form]')!;

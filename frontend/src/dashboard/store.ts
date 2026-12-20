@@ -10,7 +10,7 @@ import {
   setStoredSession,
 } from '../lib/bridgeCore';
 import { DashboardApiClient } from './api';
-import { buildDemoCoalescedFrames, createDemoState, type DemoState } from './demoData';
+import type { DemoState } from './demoData';
 import { redactIntelText } from './redaction';
 import type { RouteId } from './router';
 import { secretVault } from './secretVault';
@@ -53,7 +53,9 @@ export class DashboardStore {
   private unreadAlertCount = 0;
   private activeRoute: RouteId = 'overview';
   private intelligenceSubTab: IntelligenceSubTab = 'detections';
-  private demoState: DemoState;
+  private demoState: DemoState | null = null;
+  private demoMod: typeof import('./demoData') | null = null;
+  private demoModPromise: Promise<typeof import('./demoData')> | null = null;
   private sessionAbort = new AbortController();
   private sessionIngestTokens: IngestTokenMeta[] = [];
   private telemetryHistory: LiveTelemetryItem[] = [];
@@ -72,9 +74,6 @@ export class DashboardStore {
   constructor(options: DashboardStoreOptions = {}) {
     const meta = getStoredSessionMeta();
     this.tenantId = meta.tenantId;
-    this.demoState = createDemoState(this.tenantId);
-    this.telemetryHistory = [...this.demoState.telemetry];
-    this.recomputeOpenCriticalFromDemo();
 
     this.coalescer = new ToastCoalescer({
       clock: options.clock,
@@ -87,13 +86,43 @@ export class DashboardStore {
       getTenantId: () => this.tenantId,
       getEpoch: () => this.epoch,
       getSessionSignal: () => this.sessionAbort.signal,
-      getDemoState: () => this.demoState,
+      ensureDemoState: () => this.ensureDemoState(),
       getSessionIngestTokens: () => [...this.sessionIngestTokens],
       recordSessionIngestToken: (tok) => this.upsertSessionIngestToken(tok),
       onAuthFailure: () => {
         this.dropToDemoOnAuthError();
       },
     });
+  }
+
+  private loadDemoMod(): Promise<typeof import('./demoData')> {
+    if (!this.demoModPromise) {
+      this.demoModPromise = import('./demoData').then((mod) => {
+        this.demoMod = mod;
+        return mod;
+      });
+    }
+    return this.demoModPromise;
+  }
+
+  private async ensureDemoState(): Promise<DemoState> {
+    const expectedTenant = this.tenantId;
+    if (this.demoState && this.demoState.tenantId === expectedTenant) {
+      return this.demoState;
+    }
+    const mod = await this.loadDemoMod();
+    if (!this.demoState || this.demoState.tenantId !== this.tenantId) {
+      this.demoState = mod.createDemoState(this.tenantId);
+    }
+    return this.demoState;
+  }
+
+  private async hydrateDemoState(expectedEpoch: number): Promise<void> {
+    const demo = await this.ensureDemoState();
+    if (expectedEpoch !== this.epoch || this.mode !== 'demo') return;
+    this.telemetryHistory = [...demo.telemetry];
+    this.recomputeOpenCriticalFromDemo();
+    this.emitState();
   }
 
   getState(): SessionState {
@@ -140,8 +169,8 @@ export class DashboardStore {
   }
 
   simulateDemoCoalescedPair(sourceIp = '203.0.113.50'): boolean {
-    if (this.mode !== 'demo') return false;
-    const { alertFrame, incidentFrame } = buildDemoCoalescedFrames(this.tenantId, sourceIp);
+    if (this.mode !== 'demo' || !this.demoMod) return false;
+    const { alertFrame, incidentFrame } = this.demoMod.buildDemoCoalescedFrames(this.tenantId, sourceIp);
     this.ingestWsFrame(alertFrame);
     this.ingestWsFrame(incidentFrame);
     return true;
@@ -163,7 +192,7 @@ export class DashboardStore {
   }
 
   recomputeOpenCriticalFromDemo(): void {
-    if (this.mode !== 'demo') return;
+    if (this.mode !== 'demo' || !this.demoState) return;
     const count = this.demoState.incidents.filter(
       (i) =>
         (i.severity === 'CRITICAL' || i.severity === 'HIGH') &&
@@ -232,11 +261,14 @@ export class DashboardStore {
 
   async boot(): Promise<void> {
     const meta = getStoredSessionMeta();
+    const bootEpoch = this.epoch;
     const probe = await this.api.probeConnection(meta.tenantId);
+    if (bootEpoch !== this.epoch) return;
     if (probe.status === 'live') {
       this.mode = 'live';
       this.hostLabel = probe.hostLabel;
       this.tenantId = probe.tenantId;
+      this.demoState = null;
       this.telemetryHistory = [];
       this.emitState();
       this.ws.connect(probe.wsBase, probe.tenantId);
@@ -249,10 +281,7 @@ export class DashboardStore {
     this.mode = 'demo';
     this.hostLabel = 'demo';
     this.tenantId = meta.tenantId;
-    this.demoState = createDemoState(this.tenantId);
-    this.telemetryHistory = [...this.demoState.telemetry];
-    this.recomputeOpenCriticalFromDemo();
-    this.emitState();
+    await this.hydrateDemoState(bootEpoch);
   }
 
   /**
@@ -275,14 +304,19 @@ export class DashboardStore {
     const cleanKey = candidateApiKey !== undefined ? candidateApiKey.trim() : '';
 
     this.isolateAndReset(cleanTenant);
+    const reqEpoch = this.epoch;
 
-    const probe = await this.api.probeConnection(cleanTenant, cleanKey || undefined);
+    const probe = await this.api.probeConnection(cleanTenant, cleanKey || undefined, true);
+    if (reqEpoch !== this.epoch) {
+      return { status: 'unreachable', hostLabel: 'demo', staticHost: false };
+    }
 
     if (probe.status === 'live') {
       setStoredSession(cleanTenant, cleanKey || undefined);
       this.mode = 'live';
       this.hostLabel = probe.hostLabel;
       this.tenantId = cleanTenant;
+      this.demoState = null;
       this.telemetryHistory = [];
       this.emitState();
       this.ws.connect(probe.wsBase, cleanTenant);
@@ -295,8 +329,7 @@ export class DashboardStore {
       clearStoredApiKey();
       this.mode = 'demo';
       this.hostLabel = 'demo';
-      this.recomputeOpenCriticalFromDemo();
-      this.emitState();
+      await this.hydrateDemoState(reqEpoch);
       return { status: 'auth_error', httpStatus: probe.httpStatus };
     }
 
@@ -304,8 +337,7 @@ export class DashboardStore {
     setStoredSession(cleanTenant, undefined);
     this.mode = 'demo';
     this.hostLabel = 'demo';
-    this.recomputeOpenCriticalFromDemo();
-    this.emitState();
+    await this.hydrateDemoState(reqEpoch);
     return { status: 'unreachable', hostLabel: probe.hostLabel, staticHost: probe.staticHost };
   }
 
@@ -315,8 +347,8 @@ export class DashboardStore {
     this.isolateAndReset(fallbackTenant);
     this.mode = 'demo';
     this.hostLabel = 'demo';
-    this.recomputeOpenCriticalFromDemo();
     this.emitState();
+    void this.hydrateDemoState(this.epoch);
   }
 
   destroy(): void {
@@ -346,8 +378,7 @@ export class DashboardStore {
     this.openCriticalCount = 0;
     this.unreadAlertCount = 0;
     this.intelligenceSubTab = 'detections';
-    this.demoState = createDemoState(nextTenantId);
-    this.telemetryHistory = [...this.demoState.telemetry];
+    this.demoState = null;
 
     // 4. Drop pending toasts
     this.clearToasts();
@@ -361,8 +392,8 @@ export class DashboardStore {
     this.isolateAndReset(this.tenantId);
     this.mode = 'demo';
     this.hostLabel = 'demo';
-    this.recomputeOpenCriticalFromDemo();
     this.emitState();
+    void this.hydrateDemoState(this.epoch);
     this.pushToast({
       severity: 'HIGH',
       title: 'Session Expired',

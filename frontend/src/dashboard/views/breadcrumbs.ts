@@ -6,7 +6,7 @@
  */
 
 import { copyToClipboard, escHtml } from '../../utils/dom';
-import { buildLureArtifactPreview } from '../demoData';
+import { buildLureArtifactPreview } from '../constants';
 import type { ViewHandle } from '../router';
 import type { DashboardStore } from '../store';
 import type { BreadcrumbEdge, BreadcrumbGraph, BreadcrumbNode, Honeytoken } from '../types';

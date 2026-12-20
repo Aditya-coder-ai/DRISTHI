@@ -154,6 +154,7 @@ export async function probeBackendHealth(
   apiBase: string,
   signal?: AbortSignal,
   timeoutMs = HEALTH_TIMEOUT_MS,
+  bypassNegativeCache = false,
 ): Promise<boolean> {
   const controller = new AbortController();
   const onExternal = () => controller.abort();
@@ -162,10 +163,14 @@ export async function probeBackendHealth(
     signal.addEventListener('abort', onExternal, { once: true });
   }
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (apiBase === '' && bypassNegativeCache) {
+    headers['X-Drishti-Probe-Fresh'] = '1';
+  }
   try {
     const res = await fetch(`${apiBase}/api/health`, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers,
       signal: controller.signal,
       cache: 'no-store',
     });
@@ -173,6 +178,7 @@ export async function probeBackendHealth(
     const data: unknown = await res.json();
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     const rec = data as Record<string, unknown>;
+    if (rec.proxy_offline === true) return false;
     const status = typeof rec.status === 'string' ? rec.status.toLowerCase() : '';
     const db = typeof rec.database === 'string' ? rec.database.toLowerCase() : '';
     return (status === 'healthy' || status === 'ok') && db !== 'disconnected';

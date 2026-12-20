@@ -43,75 +43,98 @@ function probeTcp(host: string, port: number, timeoutMs = 180): Promise<boolean>
   });
 }
 
-async function isLocalBackendReachable(): Promise<boolean> {
+const NEGATIVE_CACHE_TTL_MS = 2500;
+let offlineUntil = 0;
+
+async function isLocalBackendReachable(bypassNegativeCache = false): Promise<boolean> {
   if (!isLoopbackTarget) return true;
+  if (!bypassNegativeCache && Date.now() < offlineUntil) {
+    return false;
+  }
   const host = parsedTarget.hostname.replace(/^\[|\]$/g, '');
-  if (await probeTcp(host === 'localhost' ? '127.0.0.1' : host, targetPort)) {
-    return true;
+  let reachable = await probeTcp(host === 'localhost' ? '127.0.0.1' : host, targetPort);
+  if (!reachable && host === 'localhost') {
+    reachable = await probeTcp('::1', targetPort);
   }
-  if (host === 'localhost') {
-    return probeTcp('::1', targetPort);
-  }
-  return false;
+  offlineUntil = reachable ? 0 : Date.now() + NEGATIVE_CACHE_TTL_MS;
+  return reachable;
+}
+
+function attachQuietOfflineMiddleware(
+  middlewares: { use: (fn: (req: any, res: any, next: () => void) => void) => void },
+) {
+  if (!isLoopbackTarget) return;
+  middlewares.use(async (req, res, next) => {
+    const urlPath = (req.url || '').split('?')[0];
+    if (urlPath !== '/api' && !urlPath.startsWith('/api/')) {
+      next();
+      return;
+    }
+    const freshHeader = req.headers?.['x-drishti-probe-fresh'];
+    const bypassCache = freshHeader === '1' || freshHeader === 'true';
+    if (await isLocalBackendReachable(bypassCache)) {
+      next();
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    if (urlPath === '/api/health') {
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          status: 'offline',
+          database: 'disconnected',
+          mode: 'demo',
+          proxy_offline: true,
+        }),
+      );
+      return;
+    }
+    res.statusCode = 503;
+    res.end(JSON.stringify({ error: 'backend_offline', mode: 'demo', proxy_offline: true }));
+  });
 }
 
 /**
- * Dev-only middleware returning clean JSON instead of triggering Vite's
- * AggregateError [ECONNREFUSED] proxy error handler when a loopback backend
+ * Dev & preview middleware returning clean JSON instead of triggering Vite's
+ * AggregateError [ECONNREFUSED] / HTTP 500 handler when a loopback backend
  * port is closed (so DEMO MODE boots with zero terminal or console noise).
+ * Uses a 2.5 s negative cache so repeated probes while offline return immediately.
  */
 function quietOfflineProxyPlugin(): Plugin {
   return {
     name: 'drishti-quiet-offline-proxy',
-    apply: 'serve',
     configureServer(server) {
-      if (!isLoopbackTarget) return;
-
-      server.middlewares.use(async (req, res, next) => {
-        const urlPath = (req.url || '').split('?')[0];
-        if (urlPath !== '/api' && !urlPath.startsWith('/api/')) {
-          next();
-          return;
-        }
-        if (await isLocalBackendReachable()) {
-          next();
-          return;
-        }
-        if (urlPath === '/api/health') {
-          res.statusCode = 200;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store');
-          res.end(JSON.stringify({ status: 'offline', database: 'disconnected', mode: 'demo' }));
-          return;
-        }
-        res.statusCode = 503;
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store');
-        res.end(JSON.stringify({ error: 'backend_offline', mode: 'demo' }));
-      });
+      attachQuietOfflineMiddleware(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      attachQuietOfflineMiddleware(server.middlewares);
     },
   };
 }
 
 /**
- * Dev-only middleware rewriting /dashboard and /dashboard/ to /dashboard.html
+ * Dev & preview middleware rewriting /dashboard and /dashboard/ to /dashboard.html
  * so direct route navigation works identically to static multi-page hosting.
  */
 function dashboardRewritePlugin(): Plugin {
+  const rewrite = (req: any, _res: any, next: () => void) => {
+    const rawUrl = req.url || '';
+    const qIdx = rawUrl.indexOf('?');
+    const pathname = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+    const search = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
+    if (pathname === '/dashboard' || pathname === '/dashboard/') {
+      req.url = `/dashboard.html${search}`;
+    }
+    next();
+  };
   return {
     name: 'drishti-dashboard-rewrite',
-    apply: 'serve',
     configureServer(server) {
-      server.middlewares.use((req, _res, next) => {
-        const rawUrl = req.url || '';
-        const qIdx = rawUrl.indexOf('?');
-        const pathname = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
-        const search = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
-        if (pathname === '/dashboard' || pathname === '/dashboard/') {
-          req.url = `/dashboard.html${search}`;
-        }
-        next();
-      });
+      server.middlewares.use(rewrite);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(rewrite);
     },
   };
 }
@@ -121,6 +144,9 @@ export default defineConfig({
   plugins: [dashboardRewritePlugin(), quietOfflineProxyPlugin()],
   define: {
     __DRISHTI_PROXY_HOST__: JSON.stringify(proxyHost),
+  },
+  optimizeDeps: {
+    include: ['lenis', 'gsap'],
   },
   build: {
     target: 'es2022',

@@ -437,7 +437,7 @@ export class LiveBridge {
       };
     }
 
-    return this.boot();
+    return this.boot(true);
   }
 
   disconnectToDemo(): void {
@@ -569,11 +569,16 @@ export class LiveBridge {
     }
   }
 
-  private async probeHealth(): Promise<boolean> {
-    const res = await this.fetchJsonWithTimeout(`${this.cfg.apiBase}/api/health`, HEALTH_TIMEOUT_MS, {
+  private async probeHealth(bypassNegativeCache = false): Promise<boolean> {
+    const headers: Record<string, string> = {
       Accept: 'application/json',
-    });
+    };
+    if (this.cfg.apiBase === '' && bypassNegativeCache) {
+      headers['X-Drishti-Probe-Fresh'] = '1';
+    }
+    const res = await this.fetchJsonWithTimeout(`${this.cfg.apiBase}/api/health`, HEALTH_TIMEOUT_MS, headers);
     if (!res.ok) return false;
+    if (res.data.proxy_offline === true) return false;
     const status = typeof res.data.status === 'string' ? res.data.status.toLowerCase() : '';
     const db = typeof res.data.database === 'string' ? res.data.database.toLowerCase() : '';
     return (status === 'healthy' || status === 'ok') && db !== 'disconnected';
@@ -626,24 +631,9 @@ export class LiveBridge {
     }
   }
 
-  private async verifyAdminApiKey(): Promise<401 | 403 | null> {
-    if (!safeSessionGet(SESSION_API_KEY_KEYS)) {
-      return null;
-    }
-    const res = await this.fetchJsonWithTimeout(
-      `${this.cfg.apiBase}/api/v1/threat-intel/snippets`,
-      STATS_TIMEOUT_MS,
-      this.buildAuthHeaders(),
-    );
-    if (!res.ok && res.reason === 'auth' && (res.status === 401 || res.status === 403)) {
-      return res.status;
-    }
-    return null;
-  }
-
-  private async boot(): Promise<ConnectResult> {
+  private async boot(bypassNegativeCache = false): Promise<ConnectResult> {
     const runId = this.bootRunId;
-    const healthy = await this.probeHealth();
+    const healthy = await this.probeHealth(bypassNegativeCache);
     if (this.stopped || this.manualDemo || runId !== this.bootRunId) {
       return {
         status: 'unreachable',
@@ -686,26 +676,6 @@ export class LiveBridge {
         hostLabel: this.cfg.hostLabel,
         tenantId: this.cfg.tenantId,
         staticHost: false,
-      };
-    }
-
-    // /api/dashboard/stats may be unauthenticated in local dev; verify supplied X-API-Key against an admin route
-    const keyAuthErr = await this.verifyAdminApiKey();
-    if (this.stopped || this.manualDemo || runId !== this.bootRunId) {
-      return {
-        status: 'unreachable',
-        hostLabel: this.cfg.hostLabel,
-        tenantId: this.cfg.tenantId,
-        staticHost: false,
-      };
-    }
-    if (keyAuthErr) {
-      this.fallbackToDemo();
-      return {
-        status: 'auth_error',
-        hostLabel: this.cfg.hostLabel,
-        tenantId: this.cfg.tenantId,
-        httpStatus: keyAuthErr,
       };
     }
 

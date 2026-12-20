@@ -756,15 +756,16 @@ const jsonRes = (body, status = 200) => ({
   console.log('PASS 13: Deploy modal masks/clears live token, falls back on 401/error, and aborts in-flight requests on close');
 }
 
-// 14. LiveBridge.boot()/restart() rejects invalid X-API-Key via admin route even when /api/dashboard/stats returns 200
+// 14. LiveBridge.restart() rejects invalid X-API-Key directly via /api/dashboard/stats (no redundant /snippets probe)
 {
   makeEnv({ session: { drishti_api_key: 'bad-demo-key', drishti_tenant_id: 'tenant-apex-001' } });
+  const calledUrls = [];
   globalThis.fetch = async (url, init) => {
+    calledUrls.push(url);
     if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
-    if (url.endsWith('/api/dashboard/stats')) return jsonRes({ total_events: 5, recent_events: [] });
-    if (url.endsWith('/api/v1/threat-intel/snippets')) {
+    if (url.endsWith('/api/dashboard/stats')) {
       return init?.headers?.['X-API-Key'] === 'good-demo-key'
-        ? jsonRes({ tenant_id: 'tenant-apex-001', snippets: {} })
+        ? jsonRes({ total_events: 5, recent_events: [] })
         : jsonRes({ detail: 'Invalid API key' }, 401);
     }
     return jsonRes({}, 404);
@@ -774,13 +775,21 @@ const jsonRes = (body, status = 200) => ({
   assert.equal(badRes.status, 'auth_error');
   assert.equal(badRes.httpStatus, 401);
   assert.equal(bridge.getState().mode, 'demo');
+  assert.ok(
+    !calledUrls.some((u) => u.includes('/api/v1/threat-intel/snippets')),
+    'restart() must not call redundant /api/v1/threat-intel/snippets probe',
+  );
 
   setStoredSession('tenant-apex-001', 'good-demo-key');
   const goodRes = await bridge.restart();
   assert.equal(goodRes.status, 'connected');
   assert.equal(bridge.getState().mode, 'live');
+  assert.ok(
+    !calledUrls.some((u) => u.includes('/api/v1/threat-intel/snippets')),
+    'connected boot must not call /api/v1/threat-intel/snippets',
+  );
   bridge.stop();
-  console.log('PASS 14: restart() rejects invalid X-API-Key via /api/v1/threat-intel/snippets when /api/dashboard/stats is 200');
+  console.log('PASS 14: restart() rejects invalid X-API-Key via /api/dashboard/stats with no /snippets round-trip');
 }
 
 // ---- Phase 4 Dashboard Unit & Integration Tests ----
@@ -1872,6 +1881,162 @@ function makeRichOverlay() {
     store.destroy();
     guard.assertClean('Test 27');
     console.log('PASS 27: Offline Demo mode completes full intelligence & dossier flow with 0 network calls and 0 console errors');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 28. proxy_offline: true stays in DEMO mode & restart() sends X-Drishti-Probe-Fresh: 1 on same-origin proxy
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    makeEnv({ session: { drishti_tenant_id: 'tenant-apex-001' } });
+    const healthHeaders = [];
+    globalThis.fetch = async (url, init) => {
+      if (url.endsWith('/api/health')) {
+        healthHeaders.push(init?.headers || {});
+        return jsonRes({ status: 'offline', database: 'disconnected', proxy_offline: true }, 200);
+      }
+      return jsonRes({}, 404);
+    };
+    const bridge = new LiveBridge();
+    const res = await bridge.restart();
+    assert.equal(res.status, 'unreachable');
+    assert.equal(bridge.getState().mode, 'demo');
+    assert.equal(healthHeaders[0]['X-Drishti-Probe-Fresh'], '1', 'Explicit restart() must bypass Vite negative cache');
+    bridge.stop();
+
+    const store = new DashboardStore();
+    await store.boot();
+    assert.equal(store.getState().mode, 'demo');
+    assert.equal(healthHeaders[1]['X-Drishti-Probe-Fresh'], undefined, 'Passive boot must NOT bypass negative cache');
+    store.destroy();
+
+    guard.assertClean('Test 28');
+    console.log('PASS 28: proxy_offline keeps DEMO mode and restart() bypasses negative cache via X-Drishti-Probe-Fresh');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 29. DashboardApiClient deduplicates concurrent identical GETs and isolates caller abort signals
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    makeEnv({ session: { drishti_api_key: 'valid-key-test', drishti_tenant_id: 'tenant-apex-001' } });
+    let statsFetches = 0;
+    let resolveStats = null;
+    globalThis.fetch = async (url) => {
+      if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
+      if (url.endsWith('/api/dashboard/stats')) {
+        statsFetches += 1;
+        return new Promise((resolve) => {
+          resolveStats = () => resolve(jsonRes({ total_events: 42, severity_breakdown: { low: 2 }, top_targeted_services: [] }));
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const store = new DashboardStore();
+    await store.connectWorkspace('tenant-apex-001', 'valid-key-test');
+
+    const ctrlA = new AbortController();
+    const ctrlB = new AbortController();
+    const pA = store.api.getStats(ctrlA.signal);
+    const pB = store.api.getStats(ctrlB.signal);
+    assert.equal(statsFetches, 1, 'Identical concurrent GETs must share one network fetch');
+
+    ctrlA.abort();
+    const resA = await pA;
+    assert.equal(resA.ok, false);
+    assert.equal(resA.kind, 'aborted');
+
+    resolveStats();
+    const resB = await pB;
+    assert.equal(resB.ok, true);
+    assert.equal(resB.data.total_events, 42, 'Aborting caller A must not cancel caller B');
+
+    store.destroy();
+    guard.assertClean('Test 29');
+    console.log('PASS 29: In-flight GET deduplication shares one fetch and isolates caller AbortSignals');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 30. #overview boot fetches ONLY stats, incidents, and intelligence/overview (no breadcrumbs or EDL)
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    makeEnv({ session: { drishti_api_key: 'valid-key-test', drishti_tenant_id: 'tenant-apex-001' } });
+    const overviewUrls = [];
+    globalThis.fetch = async (url) => {
+      overviewUrls.push(url);
+      if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
+      if (url.endsWith('/api/dashboard/stats')) return jsonRes({ total_events: 10, severity_breakdown: {}, top_targeted_services: [] });
+      if (url.endsWith('/api/intelligence/overview')) {
+        return jsonRes({
+          total_alerts: 2,
+          active_threats: 1,
+          average_risk_score: 65,
+          active_attackers: 1,
+          top_techniques: [],
+          kill_chain_breakdown: {},
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const store = new DashboardStore();
+    await store.connectWorkspace('tenant-apex-001', 'valid-key-test');
+    await flush();
+    overviewUrls.length = 0;
+
+    const root = new MiniEl('div');
+    root.register('[data-ov-kpis]', new MiniEl());
+    root.register('[data-ov-intel-strip]', new MiniEl());
+    root.register('[data-ov-bars]', new MiniEl());
+    root.register('[data-ov-feed]', new MiniEl());
+    root.register('[data-ov-stream-list]', new MiniEl('ul'));
+
+    const view = createOverviewView({ store, drawer: makeRichOverlay(), announce: () => {} });
+    view.mount(root);
+    await flush();
+
+    assert.ok(overviewUrls.some((u) => u.endsWith('/api/dashboard/stats')), '#overview must fetch stats');
+    assert.ok(overviewUrls.some((u) => u.includes('/api/v1/incidents')), '#overview must fetch incidents');
+    assert.ok(overviewUrls.some((u) => u.endsWith('/api/intelligence/overview')), '#overview must fetch intelligence overview');
+    assert.ok(!overviewUrls.some((u) => u.includes('/api/v1/breadcrumbs/graph')), '#overview must NOT eagerly fetch breadcrumbs/graph');
+    assert.ok(!overviewUrls.some((u) => u.includes('/api/v1/threat-intel/blocklist')), '#overview must NOT eagerly fetch EDL blocklist');
+
+    // Also verify mounting #overview right after connectWorkspace deduplicates /api/v1/incidents
+    const dedupUrls = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      dedupUrls.push(url);
+      if (url.includes('/api/v1/incidents')) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return origFetch(url, init);
+    };
+    const store2 = new DashboardStore();
+    await store2.connectWorkspace('tenant-apex-001', 'valid-key-test');
+    const view2 = createOverviewView({ store: store2, drawer: makeRichOverlay(), announce: () => {} });
+    view2.mount(root);
+    await new Promise((r) => setTimeout(r, 40));
+    const incCount = dedupUrls.filter((u) => u.includes('/api/v1/incidents')).length;
+    assert.equal(incCount, 1, 'connectWorkspace() + #overview mount must share 1 /api/v1/incidents fetch');
+
+    view.unmount();
+    view2.unmount();
+    store.destroy();
+    store2.destroy();
+    guard.assertClean('Test 30');
+    console.log('PASS 30: #overview boot fetches only active-route endpoints and deduplicates /incidents with boot refresh');
   } finally {
     guard.restore();
   }

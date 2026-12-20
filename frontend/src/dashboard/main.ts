@@ -9,15 +9,9 @@ import '../styles/dashboard.css';
 
 import { TENANT_RE, getStoredSessionMeta } from '../lib/bridgeCore';
 import { escHtml, qs, renderEyeGlyph } from '../utils/dom';
-import { DashboardRouter, type RouteId } from './router';
+import { DashboardRouter, VALID_ROUTES, type RouteId } from './router';
 import { DashboardStore } from './store';
 import { badge, createOverlayController } from './ui';
-import { createAssetsView } from './views/assets';
-import { createBreadcrumbsView } from './views/breadcrumbs';
-import { createContainmentView } from './views/containment';
-import { createIntelligenceView } from './views/intelligence';
-import { createOverviewView } from './views/overview';
-import { createRLView } from './views/rl';
 
 function initDashboard() {
   const viewRoot = qs<HTMLElement>('[data-soc-view-root]');
@@ -92,21 +86,42 @@ function initDashboard() {
     }
   });
 
+  const viewPrefetchers: Record<RouteId, () => Promise<unknown>> = {
+    overview: () => import('./views/overview'),
+    intelligence: () => import('./views/intelligence'),
+    breadcrumbs: () => import('./views/breadcrumbs'),
+    rl: () => import('./views/rl'),
+    containment: () => import('./views/containment'),
+    assets: () => import('./views/assets'),
+  };
+
   const router = new DashboardRouter(
     viewRoot,
     {
-      overview: () => createOverviewView({ store, drawer, announce }),
-      intelligence: () =>
-        createIntelligenceView({
+      overview: async () => {
+        const { createOverviewView } = await import('./views/overview');
+        return createOverviewView({ store, drawer, announce });
+      },
+      intelligence: async () => {
+        const { createIntelligenceView } = await import('./views/intelligence');
+        return createIntelligenceView({
           store,
           drawer,
           announce,
           navigate: (route) => router.navigate(route),
-        }),
-      breadcrumbs: () => createBreadcrumbsView({ store, modal, announce }),
-      rl: () => createRLView({ store, announce }),
-      containment: () =>
-        createContainmentView({
+        });
+      },
+      breadcrumbs: async () => {
+        const { createBreadcrumbsView } = await import('./views/breadcrumbs');
+        return createBreadcrumbsView({ store, modal, announce });
+      },
+      rl: async () => {
+        const { createRLView } = await import('./views/rl');
+        return createRLView({ store, announce });
+      },
+      containment: async () => {
+        const { createContainmentView } = await import('./views/containment');
+        return createContainmentView({
           store,
           modal,
           announce,
@@ -115,8 +130,12 @@ function initDashboard() {
             pendingDeployFocus = false;
             return flag;
           },
-        }),
-      assets: () => createAssetsView({ store, modal, announce }),
+        });
+      },
+      assets: async () => {
+        const { createAssetsView } = await import('./views/assets');
+        return createAssetsView({ store, modal, announce });
+      },
     },
     (route: RouteId) => {
       store.setActiveRoute(route);
@@ -126,7 +145,18 @@ function initDashboard() {
       });
       setRailOpen(false);
     },
+    viewPrefetchers,
   );
+
+  // Prefetch lazy view chunks on sidebar hover/focus for instant route transitions
+  document.querySelectorAll<HTMLAnchorElement>('[data-route-link]').forEach((a) => {
+    const rawRoute = a.dataset.routeLink;
+    if (!rawRoute || !(VALID_ROUTES as readonly string[]).includes(rawRoute)) return;
+    const route = rawRoute as RouteId;
+    const prefetch = () => router.prefetch(route);
+    a.addEventListener('pointerenter', prefetch, { passive: true, once: true });
+    a.addEventListener('focus', prefetch, { once: true });
+  });
 
   // Deploy Decoy CTA -> navigate to #containment and focus persona launcher
   document.querySelector('[data-deploy-decoy]')?.addEventListener('click', () => {

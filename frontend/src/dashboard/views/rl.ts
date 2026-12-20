@@ -6,7 +6,7 @@
  */
 
 import { escHtml } from '../../utils/dom';
-import { LINUCB_V2_OFFLINE_BENCHMARKS } from '../demoData';
+import { LINUCB_V2_OFFLINE_BENCHMARKS } from '../constants';
 import type { ViewHandle } from '../router';
 import type { DashboardStore } from '../store';
 import type { RLDecision, RLExecutionMode, RLPolicy } from '../types';

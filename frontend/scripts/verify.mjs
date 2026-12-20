@@ -193,8 +193,13 @@ check(Boolean(jsFile && cssFile), `Built JS (${jsFile}) and CSS (${cssFile}) exi
 
 if (jsFile && cssFile) {
   const jsBundle = fs.readFileSync(path.join(assetsDir, jsFile), 'utf8');
-  const cssBundle = fs.readFileSync(path.join(assetsDir, cssFile), 'utf8');
-  console.log(`Bundle sizes: JS ${(jsBundle.length / 1024).toFixed(1)} kB, CSS ${(cssBundle.length / 1024).toFixed(1)} kB`);
+  const dashJsFile = assets.find((f) => /^dashboard-.*\.js$/.test(f));
+  const sharedJsFiles = assets.filter((f) => f.endsWith('.js') && f !== jsFile && f !== dashJsFile);
+  const cssAssets = assets.filter((f) => f.endsWith('.css'));
+  const fmtKb = (name) => (fs.statSync(path.join(assetsDir, name)).size / 1024).toFixed(1);
+  console.log(`Entry bundles: landing ${jsFile} (${fmtKb(jsFile)} kB), dashboard ${dashJsFile || 'missing'} (${dashJsFile ? fmtKb(dashJsFile) : '0'} kB)`);
+  console.log(`Lazy/shared JS chunks (${sharedJsFiles.length}): ${sharedJsFiles.map((f) => `${f} (${fmtKb(f)} kB)`).join(', ')}`);
+  console.log(`CSS bundles (${cssAssets.length}): ${cssAssets.map((f) => `${f} (${fmtKb(f)} kB)`).join(', ')}`);
   check(jsBundle.includes('https://www.draftly.space/preset-sites/wingspan/media'), 'Hosted media base in dist JS');
   check(jsBundle.includes('DRISHTI'), 'Brand name DRISHTI in dist JS');
   check(indexHtml.includes('DRISHTI — Multi-Tenant Deception'), 'Title matches DRISHTI brief');

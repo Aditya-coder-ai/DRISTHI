@@ -6,7 +6,6 @@
 
 import { redactPayload, sanitizeText } from '../../lib/bridgeCore';
 import { escHtml } from '../../utils/dom';
-import { openAttackerDossier } from '../attackerDossier';
 import { redactIntelText } from '../redaction';
 import type { ViewHandle } from '../router';
 import type { DashboardStore } from '../store';
@@ -62,8 +61,7 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
   let intelError: { text: string; retryable: boolean } | null = null;
   let allIncidents: Incident[] = [];
   let filteredIncidents: Incident[] = [];
-  let triggeredPivots = 0;
-  let edlCount = 0;
+  let edlAddedInSession = 0;
   let loadError = '';
   let loading = true;
 
@@ -184,14 +182,14 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
         <span class="soc-kpi-meta">${noisePct}% NOISE filtered</span>
       </div>
       <div class="soc-kpi">
-        <span class="soc-kpi-label">Triggered Pivots</span>
-        <strong class="soc-kpi-val">${triggeredPivots}</strong>
-        <span class="soc-kpi-meta">breadcrumb edges hit</span>
+        <span class="soc-kpi-label">Breadcrumb Pivots</span>
+        <strong class="soc-kpi-val"><a class="soc-inline-link" href="#breadcrumbs">Graph &rarr;</a></strong>
+        <span class="soc-kpi-meta">loaded on route visit</span>
       </div>
       <div class="soc-kpi">
-        <span class="soc-kpi-label">Active EDL Blocked</span>
-        <strong class="soc-kpi-val">${edlCount}</strong>
-        <span class="soc-kpi-meta">live firewall indicators</span>
+        <span class="soc-kpi-label">Firewall EDL Rules</span>
+        <strong class="soc-kpi-val">${edlAddedInSession > 0 ? `+${edlAddedInSession}` : '<a class="soc-inline-link" href="#containment">EDL &rarr;</a>'}</strong>
+        <span class="soc-kpi-meta">${edlAddedInSession > 0 ? 'queued this session' : 'loaded on route visit'}</span>
       </div>
     `;
   };
@@ -521,7 +519,7 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
         if (feedbackEl) feedbackEl.textContent = `EDL block failed: ${resRule.message}`;
         return;
       }
-      edlCount += 1;
+      edlAddedInSession += 1;
       renderKpis();
       if (feedbackEl) feedbackEl.textContent = `Added ${inc.attacker_ip} to EDL blocklist rules.`;
       deps.announce(`Added ${inc.attacker_ip} to EDL blocklist.`);
@@ -539,13 +537,15 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
       dossierBtn.textContent = 'View Attacker Dossier';
       if (dossierNote) dossierNote.textContent = '';
       dossierBtn.addEventListener('click', () => {
-        void openAttackerDossier({
-          store: deps.store,
-          drawer: deps.drawer,
-          announce: deps.announce,
-          attackerId,
-          sourceIpHint: inc.attacker_ip,
-        });
+        void import('../attackerDossier').then(({ openAttackerDossier }) =>
+          openAttackerDossier({
+            store: deps.store,
+            drawer: deps.drawer,
+            announce: deps.announce,
+            attackerId,
+            sourceIpHint: inc.attacker_ip,
+          }),
+        );
       });
     };
 
@@ -596,44 +596,73 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
     const sig = abortCtrl.signal;
     loading = true;
     loadError = '';
+    intelLoading = true;
+    intelError = null;
     renderFeed();
+    renderIntelStrip();
 
-    const [statsRes, incRes, graphRes, edlRes] = await Promise.all([
+    // Active-route-only initial fetches on #overview (no Breadcrumbs or EDL prefetch on boot)
+    const [statsSettled, incSettled, intelSettled] = await Promise.allSettled([
       deps.store.api.getStats(sig),
       deps.store.api.listIncidents({}, sig),
-      deps.store.api.getBreadcrumbGraph(sig),
-      deps.store.api.getBlocklist('json', sig),
+      deps.store.api.getIntelligenceOverview(sig),
     ]);
 
     if (sig.aborted) return;
     loading = false;
 
-    if (statsRes.ok) stats = statsRes.data;
-    if (graphRes.ok) triggeredPivots = graphRes.data.summary.triggered_edges;
-    if (edlRes.ok) edlCount = edlRes.data.count;
-    if (!incRes.ok) {
-      if (incRes.kind !== 'stale' && incRes.kind !== 'aborted') loadError = incRes.message;
+    if (statsSettled.status === 'fulfilled' && statsSettled.value.ok) {
+      stats = statsSettled.value.data;
+    }
+
+    if (incSettled.status === 'rejected') {
+      loadError = 'Unable to load incidents.';
     } else {
-      allIncidents = incRes.data;
-      filteredIncidents = allIncidents.filter((it) => {
-        if (severityFilter !== 'ALL' && it.severity !== severityFilter) return false;
-        if (statusFilter !== 'ALL' && it.status !== statusFilter) return false;
-        const q = searchQuery.trim().toLowerCase();
-        if (!q) return true;
-        return (
-          it.attacker_ip.toLowerCase().includes(q) ||
-          it.summary.toLowerCase().includes(q) ||
-          it.id.toLowerCase().includes(q) ||
-          it.mitre_techniques.some((m) => m.toLowerCase().includes(q))
-        );
-      });
+      const incRes = incSettled.value;
+      if (!incRes.ok) {
+        if (incRes.kind !== 'stale' && incRes.kind !== 'aborted') loadError = incRes.message;
+      } else {
+        allIncidents = incRes.data;
+        filteredIncidents = allIncidents.filter((it) => {
+          if (severityFilter !== 'ALL' && it.severity !== severityFilter) return false;
+          if (statusFilter !== 'ALL' && it.status !== statusFilter) return false;
+          const q = searchQuery.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            it.attacker_ip.toLowerCase().includes(q) ||
+            it.summary.toLowerCase().includes(q) ||
+            it.id.toLowerCase().includes(q) ||
+            it.mitre_techniques.some((m) => m.toLowerCase().includes(q))
+          );
+        });
+      }
+    }
+
+    if (intelSettled.status === 'rejected') {
+      intelLoading = false;
+      intelError = { text: 'Unable to load intelligence telemetry.', retryable: true };
+    } else {
+      const intelRes = intelSettled.value;
+      if (intelRes.ok) {
+        intelLoading = false;
+        intelOverview = intelRes.data;
+      } else if (intelRes.kind !== 'aborted' && intelRes.kind !== 'stale') {
+        intelLoading = false;
+        const text =
+          intelRes.status === 401
+            ? 'Check workspace API key (401 Unauthorized).'
+            : intelRes.status === 403
+              ? 'API key lacks access to intelligence telemetry (403 Forbidden).'
+              : intelRes.message || 'Unable to load intelligence telemetry.';
+        intelError = { text, retryable: intelRes.status !== 403 };
+      }
     }
 
     renderKpis();
     renderTelemetryBars();
     renderFeed();
     renderStream();
-    void loadIntelOverview();
+    renderIntelStrip();
   };
 
   return {
@@ -760,6 +789,7 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
         stats = null;
         intelOverview = null;
         intelError = null;
+        edlAddedInSession = 0;
         void loadAll();
       });
 

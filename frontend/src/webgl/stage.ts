@@ -52,6 +52,7 @@ interface SlotRecord {
   view?: (handle: TreatedHandle) => void;
   dist: () => number;
   building?: boolean;
+  cancelPending?: () => void;
   treated?: TreatedHandle;
   canvas?: HTMLCanvasElement;
 }
@@ -183,25 +184,70 @@ function docsOpts(): StageOptions {
   };
 }
 
-function createVideo(src: string, poster?: string): HTMLVideoElement {
+function createVideo(
+  src: string,
+  poster?: string,
+  preload: 'none' | 'metadata' | 'auto' = 'metadata',
+): HTMLVideoElement {
   const v = document.createElement('video');
   v.muted = true;
   v.loop = true;
   v.playsInline = true;
-  v.preload = 'auto';
+  v.preload = preload;
   v.crossOrigin = 'anonymous';
   v.setAttribute('muted', '');
   v.setAttribute('playsinline', '');
-  v.src = src;
+  if (preload !== 'none') {
+    v.src = src;
+  }
   if (poster) v.poster = poster;
   return v;
+}
+
+function getDprCap(): number {
+  const isTouch =
+    window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  return isTouch ? 1.5 : 2;
+}
+
+function scheduleIdle(fn: () => void, timeoutMs = 900): () => void {
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  let cancelled = false;
+  let idleId = 0;
+  let timerId = 0;
+  const rafId = requestAnimationFrame(() => {
+    if (cancelled) return;
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(() => {
+        if (!cancelled) fn();
+      }, { timeout: timeoutMs });
+    } else {
+      timerId = window.setTimeout(() => {
+        if (!cancelled) fn();
+      }, 120);
+    }
+  });
+  return () => {
+    cancelled = true;
+    cancelAnimationFrame(rafId);
+    if (idleId && typeof win.cancelIdleCallback === 'function') {
+      win.cancelIdleCallback(idleId);
+    }
+    if (timerId) window.clearTimeout(timerId);
+  };
 }
 
 function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): TreatedHandle {
   const reduced = prefersReducedMotion();
   let opts: StageOptions = { ...initial };
-  const vidA = createVideo(opts.src, opts.poster);
-  const vidB = createVideo(opts.src, opts.poster);
+  // Primary video fetches metadata only until ready; secondary crossfade video stays
+  // unattached (preload="none", no src) until vidA decodes its first frame (readyState >= 2).
+  const vidA = createVideo(opts.src, opts.poster, 'metadata');
+  let vidB: HTMLVideoElement | null = null;
+  let vidBReady = false;
   const pointerTarget = opts.pointerTarget ?? canvas.parentElement ?? canvas;
 
   const gl = canvas.getContext('webgl2', {
@@ -314,31 +360,69 @@ function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): Trea
   };
 
   let started = false;
-  const startPlayback = () => {
-    if (started) return;
-    started = true;
-    vidA.playbackRate = vidB.playbackRate = opts.playbackRate;
-    if (opts.crossfade && Number.isFinite(vidA.duration) && vidA.duration > 0) {
-      vidB.currentTime = vidA.duration / 2;
-    }
-    if (!reduced) {
-      vidA.play().catch(() => {});
-      vidB.play().catch(() => {});
-    }
-  };
-  vidA.addEventListener('loadedmetadata', startPlayback);
-  vidA.load();
-  vidB.load();
-  if (vidA.readyState >= 1) startPlayback();
-
+  let visible = true;
   let raf = 0;
   let last = performance.now();
   const origin = last;
   let dpr = 1;
   let destroyed = false;
 
+  const ensureCrossfadeVideo = () => {
+    if (!opts.crossfade || vidB || destroyed) return;
+    vidB = createVideo(opts.src, undefined, 'none');
+    vidB.preload = 'auto';
+    vidB.src = opts.src;
+    vidB.playbackRate = opts.playbackRate;
+    const syncAndPlay = () => {
+      if (destroyed || !vidB) return;
+      if (Number.isFinite(vidA.duration) && vidA.duration > 0) {
+        vidB.currentTime = vidA.duration / 2;
+      }
+      vidBReady = true;
+      if (!reduced && visible && !document.hidden) {
+        vidB.play().catch(() => {});
+      }
+    };
+    vidB.addEventListener('loadedmetadata', syncAndPlay, { once: true });
+    vidB.load();
+  };
+
+  const syncPlaybackState = () => {
+    if (destroyed) return;
+    const shouldPlay = !reduced && visible && !document.hidden;
+    if (shouldPlay) {
+      if (started) vidA.play().catch(() => {});
+      if (vidB && vidBReady) vidB.play().catch(() => {});
+      if (!raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(frame);
+      }
+    } else {
+      vidA.pause();
+      vidB?.pause();
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    }
+  };
+
+  const startPlayback = () => {
+    if (started || destroyed) return;
+    started = true;
+    vidA.playbackRate = opts.playbackRate;
+    if (!reduced && visible && !document.hidden) {
+      vidA.play().catch(() => {});
+    }
+  };
+  vidA.addEventListener('loadedmetadata', startPlayback, { once: true });
+  vidA.addEventListener('loadeddata', ensureCrossfadeVideo, { once: true });
+  vidA.load();
+  if (vidA.readyState >= 1) startPlayback();
+  if (vidA.readyState >= 2) ensureCrossfadeVideo();
+
   const resize = () => {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = Math.min(window.devicePixelRatio || 1, getDprCap());
     const rect = canvas.getBoundingClientRect();
     canvas.width = Math.max(2, Math.round(rect.width * dpr));
     canvas.height = Math.max(2, Math.round(rect.height * dpr));
@@ -348,22 +432,27 @@ function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): Trea
   ro.observe(canvas);
   resize();
 
-  let visible = true;
   const io = new IntersectionObserver((entries) => {
     visible = entries[entries.length - 1]?.isIntersecting ?? true;
+    syncPlaybackState();
   });
   io.observe(canvas);
+
+  const onVisibilityChange = () => syncPlaybackState();
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   const lensMap = { none: 0, style: 1, thermal: 2, invert: 3 } as const;
   const styleMap = { none: 0, halftone: 1, dither: 2, scan: 3 } as const;
   const set3 = (name: string, v: Vec3) => gl.uniform3f(loc(name), v[0], v[1], v[2]);
 
-  const frame = (now: number) => {
-    if (destroyed) return;
+  function frame(now: number) {
+    if (destroyed || !visible || document.hidden || !gl) {
+      raf = 0;
+      return;
+    }
     raf = requestAnimationFrame(frame);
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
-    if (!visible || document.hidden) return;
 
     ptr.idle += dt;
     if (!reduced && ptr.idle > 3) {
@@ -376,11 +465,11 @@ function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): Trea
     ptr.y += (ptr.ty - ptr.y) * ease;
 
     if (vidA.readyState >= 2) upload(texA, 0, vidA);
-    if (opts.crossfade && vidB.readyState >= 2) upload(texB, 1, vidB);
+    if (opts.crossfade && vidB && vidB.readyState >= 2) upload(texB, 1, vidB);
 
     let mix = 0;
     const dur = vidA.duration;
-    if (opts.crossfade && Number.isFinite(dur) && dur > 0) {
+    if (opts.crossfade && vidB && vidBReady && Number.isFinite(dur) && dur > 0) {
       const wa = Math.pow(Math.sin(Math.PI * ((vidA.currentTime % dur) / dur)), 2);
       const wb = Math.pow(Math.sin(Math.PI * ((vidB.currentTime % dur) / dur)), 2);
       mix = wb / Math.max(1e-4, wa + wb);
@@ -419,9 +508,11 @@ function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): Trea
     gl.uniform1i(loc('uLens'), lensMap[opts.lens]);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-  };
+  }
 
-  raf = requestAnimationFrame(frame);
+  if (visible && !document.hidden) {
+    raf = requestAnimationFrame(frame);
+  }
 
   return {
     video: vidA,
@@ -429,19 +520,24 @@ function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): Trea
     set(partial) {
       opts = { ...opts, ...partial };
       if (partial.playbackRate) {
-        vidA.playbackRate = vidB.playbackRate = partial.playbackRate;
+        vidA.playbackRate = partial.playbackRate;
+        if (vidB) vidB.playbackRate = partial.playbackRate;
       }
     },
     destroy() {
       destroyed = true;
-      cancelAnimationFrame(raf);
+      if (raf) cancelAnimationFrame(raf);
       ro.disconnect();
       io.disconnect();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       pointerTarget.removeEventListener('pointermove', onPointerMove);
       vidA.pause();
-      vidB.pause();
       vidA.removeAttribute('src');
-      vidB.removeAttribute('src');
+      if (vidB) {
+        vidB.pause();
+        vidB.removeAttribute('src');
+        vidB = null;
+      }
     },
   };
 }
@@ -457,6 +553,10 @@ const activeSlots = new Set<SlotRecord>();
 
 function disposeSlot(slot: SlotRecord) {
   slot.building = false;
+  if (slot.cancelPending) {
+    slot.cancelPending();
+    slot.cancelPending = undefined;
+  }
   if (slot.treated) {
     slot.treated.destroy();
     slot.treated = undefined;
@@ -470,38 +570,43 @@ function disposeSlot(slot: SlotRecord) {
 }
 
 function activateSlot(slot: SlotRecord) {
-  if (slot.treated || slot.building) return;
-  slot.building = true;
-  while (activeSlots.size >= 2) {
-    const farthest = [...activeSlots].sort((a, b) => b.dist() - a.dist())[0];
-    if (!farthest) break;
-    disposeSlot(farthest);
-  }
-  const canvas = document.createElement('canvas');
-  canvas.className = 'stage';
-  canvas.setAttribute('aria-hidden', 'true');
-  slot.host.appendChild(canvas);
-  slot.canvas = canvas;
-  try {
-    const handle = mountWebGLStage(canvas, { ...slot.opts(), pointerTarget: slot.section });
-    if (!slot.building) {
-      handle.destroy();
-      return;
+  if (slot.treated || slot.building || slot.cancelPending) return;
+  // Defer WebGL2 context/shader compile off the critical first-paint turn.
+  slot.cancelPending = scheduleIdle(() => {
+    slot.cancelPending = undefined;
+    if (slot.treated || slot.building) return;
+    slot.building = true;
+    while (activeSlots.size >= 2) {
+      const farthest = [...activeSlots].sort((a, b) => b.dist() - a.dist())[0];
+      if (!farthest) break;
+      disposeSlot(farthest);
     }
-    slot.treated = handle;
-    activeSlots.add(slot);
-    const markReady = () => canvas.classList.add('ready');
-    if (handle.video.readyState >= 2) {
-      markReady();
-    } else {
-      handle.video.addEventListener('loadeddata', markReady, { once: true });
+    const canvas = document.createElement('canvas');
+    canvas.className = 'stage';
+    canvas.setAttribute('aria-hidden', 'true');
+    slot.host.appendChild(canvas);
+    slot.canvas = canvas;
+    try {
+      const handle = mountWebGLStage(canvas, { ...slot.opts(), pointerTarget: slot.section });
+      if (!slot.building) {
+        handle.destroy();
+        return;
+      }
+      slot.treated = handle;
+      activeSlots.add(slot);
+      const markReady = () => canvas.classList.add('ready');
+      if (handle.video.readyState >= 2) {
+        markReady();
+      } else {
+        handle.video.addEventListener('loadeddata', markReady, { once: true });
+      }
+      slot.view?.(handle);
+    } catch (err) {
+      console.warn('Video stage unavailable; showing static poster.', err);
+      canvas.remove();
     }
-    slot.view?.(handle);
-  } catch (err) {
-    console.warn('Video stage unavailable; showing static poster.', err);
-    canvas.remove();
-  }
-  slot.building = false;
+    slot.building = false;
+  });
 }
 
 function registerSlot(
@@ -509,10 +614,24 @@ function registerSlot(
   section: HTMLElement | null,
   opts: () => StageOptions,
   view?: (handle: TreatedHandle) => void,
+  eagerPoster = false,
 ) {
   if (!host || !section) return;
   const record: SlotRecord = { host, section, opts, view, dist: () => distFromViewport(section) };
-  host.style.setProperty('--poster', `url("${opts().poster}")`);
+  if (eagerPoster) {
+    host.style.setProperty('--poster', `url("${opts().poster}")`);
+  } else {
+    const posterObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries[entries.length - 1]?.isIntersecting) {
+          host.style.setProperty('--poster', `url("${opts().poster}")`);
+          posterObserver.disconnect();
+        }
+      },
+      { rootMargin: '200px 0px 200px 0px' },
+    );
+    posterObserver.observe(section);
+  }
 
   const enter = new IntersectionObserver(
     (entries) => {
@@ -552,16 +671,17 @@ function initLensRing(hero: HTMLElement, radiusRatio: () => number) {
   );
 
   let inView = true;
-  new IntersectionObserver((entries) => {
-    inView = entries[entries.length - 1]?.isIntersecting ?? true;
-  }).observe(hero);
-
+  let raf = 0;
   let last = performance.now();
+
   const tick = (now: number) => {
-    requestAnimationFrame(tick);
+    if (!inView || document.hidden) {
+      raf = 0;
+      return;
+    }
+    raf = requestAnimationFrame(tick);
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
-    if (!inView || document.hidden) return;
 
     state.idle += dt;
     if (!reduced && state.idle > 3) {
@@ -594,7 +714,25 @@ function initLensRing(hero: HTMLElement, radiusRatio: () => number) {
     lit.style.setProperty('--gy', `${gy.toFixed(1)}px`);
     lit.style.setProperty('--gr', `${rad.toFixed(1)}px`);
   };
-  requestAnimationFrame(tick);
+
+  const syncLoop = () => {
+    if (inView && !document.hidden) {
+      if (!raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    } else if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  };
+
+  new IntersectionObserver((entries) => {
+    inView = entries[entries.length - 1]?.isIntersecting ?? true;
+    syncLoop();
+  }).observe(hero);
+  document.addEventListener('visibilitychange', syncLoop);
+  syncLoop();
 }
 
 export function initVideoStages() {
@@ -606,9 +744,9 @@ export function initVideoStages() {
   let heroHandle: TreatedHandle | undefined;
   registerSlot(slot('hero'), hero, heroOpts, (h) => {
     heroHandle = h;
-  });
-  registerSlot(slot('band'), band, bandOpts);
-  registerSlot(slot('docs'), docsCard, docsOpts);
+  }, true);
+  registerSlot(slot('band'), band, bandOpts, undefined, false);
+  registerSlot(slot('docs'), docsCard, docsOpts, undefined, false);
 
   if (hero) {
     initLensRing(hero, () => (isMobile() ? 0.1 : 0.17));
