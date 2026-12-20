@@ -127,3 +127,32 @@
 - `evidence` (TEXT, Not Null) — rationale and triggering tokens
 - `created_at` (TIMESTAMP WITH TIME ZONE, Not Null, Default `CURRENT_TIMESTAMP`)
 
+---
+
+### Table: `security_alerts` (Person 3)
+- `alert_id` (VARCHAR(64), Primary Key, Indexed) — e.g., "alt-4c8d92f1b0a3"
+- `tenant_id` (VARCHAR(64), Not Null, Default "tenant-apex-001", Indexed)
+- `title` (VARCHAR(256), Not Null)
+- `threat_category` (VARCHAR(64), Not Null, Indexed) — SSH, FTP, HTTP, DATABASE, HONEYTOKEN
+- `severity` (VARCHAR(16), Not Null, Default "low", Indexed) — low, medium, high, critical
+- `risk_score` (FLOAT, Not Null, Default 0.0) — 0.0 to 100.0
+- `confidence` (FLOAT, Not Null, Default 1.0) — 0.0 to 1.0
+- `description` (TEXT, Not Null)
+- `summary` (VARCHAR(512), Nullable)
+- `source_ip` (VARCHAR(64), Nullable, Indexed)
+- `asset_id` (VARCHAR(64), Nullable, Indexed)
+- `session_id` (VARCHAR(64), Nullable, Indexed)
+- `attacker_id` (VARCHAR(64), Nullable, Indexed)
+- `related_event_ids` (JSONB / JSON, Not Null, Default `[]`)
+- `mitre_techniques` (JSONB / JSON, Not Null, Default `[]`)
+- `evidence` (JSONB / JSON, Not Null, Default `{}`)
+- `recommended_actions` (JSONB / JSON, Not Null, Default `[]`)
+- `status` (VARCHAR(32), Not Null, Default "new", Indexed) — new, acknowledged, investigating, resolved
+- `created_at` (TIMESTAMP WITH TIME ZONE, Not Null, Default `CURRENT_TIMESTAMP`)
+- `updated_at` (TIMESTAMP WITH TIME ZONE, Not Null, Default `CURRENT_TIMESTAMP`)
+
+**Indexes**:
+- Composite: `ix_alerts_tenant_severity_time` ON `security_alerts (tenant_id, severity, created_at)`
+- Composite: `ix_alerts_tenant_source_ip` ON `security_alerts (tenant_id, source_ip)`
+- Composite: `ix_alerts_tenant_status` ON `security_alerts (tenant_id, status)`
+

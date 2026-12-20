@@ -22,6 +22,8 @@ from backend.app.api.routes import (
     deployments,
     integrations,
     webhooks,
+    alerts,
+    intelligence,
     breadcrumbs,
     incidents,
     ingest_tokens,
@@ -106,6 +108,8 @@ app.include_router(honeytokens.router, prefix=settings.API_V1_PREFIX, tags=["Hon
 app.include_router(deployments.router, prefix=settings.API_V1_PREFIX, tags=["Deployments"])
 app.include_router(integrations.router, prefix=settings.API_V1_PREFIX, tags=["Integrations"])
 app.include_router(webhooks.router, prefix=settings.API_V1_PREFIX, tags=["Webhooks"])
+app.include_router(alerts.router, prefix=settings.API_V1_PREFIX, tags=["Security Alerts"])
+app.include_router(intelligence.router, prefix=settings.API_V1_PREFIX, tags=["Threat Intelligence"])
 app.include_router(breadcrumbs.router, prefix="/api/v1", tags=["Breadcrumb Graph"])
 app.include_router(incidents.router, prefix="/api/v1", tags=["Incidents"])
 app.include_router(ingest_tokens.router, prefix="/api/v1", tags=["Ingest Tokens & Bundles"])

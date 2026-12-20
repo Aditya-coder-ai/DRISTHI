@@ -52,6 +52,8 @@ class IngestionService:
         persisted = 0
         duplicates_skipped = 0
         errors = []
+        persisted_events = []
+        persisted_full_events = []
         pending_incident_webhooks = []
         ws_frames = []
 
@@ -134,6 +136,14 @@ class IngestionService:
                         evidence=m_item.evidence,
                     )
                     self.db.add(mitre_model)
+
+                persisted_full_events.append(event_model.to_dict())
+                persisted_events.append({
+                    "event_id": event_create.event_id,
+                    "tenant_id": event_create.tenant_id,
+                    "event_type": event_create.event_type,
+                    "severity": event_create.severity,
+                })
 
                 # 6b. Evaluate Cross-Service Breadcrumb Lateral Movement Correlation
                 incidents = self.breadcrumb_correlator.correlate_event(
@@ -242,6 +252,14 @@ class IngestionService:
                 WebhookDeliveryService.dispatch_incident_async(dispatch_req)
             except Exception as w_exc:
                 logger.error("Webhook dispatch failed safely: %s", w_exc)
+
+        # 9. Feed committed events to Person 3's Threat Intelligence Event Pipeline
+        if persisted_full_events:
+            try:
+                from backend.app.threat_intelligence.pipeline import EventPipelineManager
+                EventPipelineManager.get_instance().ingest_raw_batch(persisted_full_events)
+            except Exception as pi_exc:
+                logger.error("Threat intelligence pipeline ingestion hook error: %s", pi_exc)
 
         logger.info(
             "Batch ingestion finished: processed=%d, persisted=%d, duplicates_skipped=%d, errors=%d",

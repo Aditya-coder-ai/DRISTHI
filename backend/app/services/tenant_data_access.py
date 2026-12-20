@@ -19,6 +19,7 @@ from sqlalchemy import desc, asc
 from sqlalchemy.orm import Session
 
 from backend.app.core.exceptions import CrossTenantAccessDeniedException
+from backend.app.models.alert import SecurityAlert
 from backend.app.models.asset import DeceptiveAsset
 from backend.app.models.attacker import AttackerProfile
 from backend.app.models.deployment import Deployment
@@ -29,6 +30,7 @@ from backend.app.models.webhook_delivery import WebhookDelivery
 from backend.app.models.breadcrumb import BreadcrumbLink, LateralMovementIncident
 from backend.app.models.incident import Incident
 from backend.app.models.session import AttackerSession
+from backend.app.schemas.alert import SecurityAlertUpdate
 from backend.app.schemas.asset import AssetCreate, AssetUpdate, AssetStatus, VALID_STATUS_TRANSITIONS
 from backend.app.schemas.deployment import (
     DeploymentRegisterRequest,
@@ -953,6 +955,74 @@ class TenantDataAccess:
             "retrying": retrying,
             "success_rate": success_rate,
         }
+
+    # --------------------------------------------------------------------------
+    # Alert Operations (Person 3)
+    # --------------------------------------------------------------------------
+
+    def get_alert(self, alert_id: str) -> Optional[SecurityAlert]:
+        """Fetch alert by ID, rejecting cross-tenant attempts."""
+        clean_id = alert_id.strip()
+        alert = self.db.query(SecurityAlert).filter(SecurityAlert.alert_id == clean_id).first()
+        if not alert:
+            return None
+        if alert.tenant_id != self.tenant_id:
+            raise CrossTenantAccessDeniedException(
+                f"Access denied: alert '{clean_id}' belongs to tenant '{alert.tenant_id}', not '{self.tenant_id}'"
+            )
+        return alert
+
+    def list_alerts(
+        self,
+        page: int = 1,
+        page_size: int = 50,
+        severity: Optional[str] = None,
+        threat_category: Optional[str] = None,
+        status: Optional[str] = None,
+        source_ip: Optional[str] = None,
+        asset_id: Optional[str] = None,
+        attacker_id: Optional[str] = None,
+    ) -> Tuple[List[SecurityAlert], int]:
+        """Query security alerts strictly constrained to self.tenant_id."""
+        query = self.db.query(SecurityAlert).filter(SecurityAlert.tenant_id == self.tenant_id)
+
+        if severity:
+            query = query.filter(SecurityAlert.severity == severity.strip().lower())
+        if threat_category:
+            query = query.filter(SecurityAlert.threat_category == threat_category.strip())
+        if status:
+            query = query.filter(SecurityAlert.status == status.strip().lower())
+        if source_ip:
+            query = query.filter(SecurityAlert.source_ip == source_ip.strip())
+        if asset_id:
+            query = query.filter(SecurityAlert.asset_id == asset_id.strip())
+        if attacker_id:
+            query = query.filter(SecurityAlert.attacker_id == attacker_id.strip())
+
+        query = query.order_by(desc(SecurityAlert.created_at))
+        total = query.count()
+        offset = (page - 1) * page_size
+        items = query.offset(offset).limit(page_size).all()
+        return items, total
+
+    def update_alert(self, alert_id: str, update_data: SecurityAlertUpdate) -> Optional[SecurityAlert]:
+        """Update an alert's status or annotations within tenant boundary."""
+        alert = self.get_alert(alert_id)
+        if not alert:
+            return None
+
+        if update_data.status is not None:
+            alert.status = update_data.status.strip().lower()
+        if update_data.summary is not None:
+            alert.summary = update_data.summary.strip()
+        if update_data.recommended_actions is not None:
+            alert.recommended_actions = update_data.recommended_actions
+
+        alert.updated_at = datetime.now(timezone.utc)
+        self.db.add(alert)
+        self.db.commit()
+        self.db.refresh(alert)
+        return alert
 
     # --------------------------------------------------------------------------
     # Cross-Service Breadcrumb Graph Operations

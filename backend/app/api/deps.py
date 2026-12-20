@@ -102,6 +102,21 @@ def get_honeytoken_service(
     return HoneytokenService(db, tenant_id=tenant_id)
 
 
+def get_event_pipeline():
+    from backend.app.threat_intelligence.pipeline import EventPipelineManager
+    return EventPipelineManager.get_instance()
+
+
+def get_threat_consumer():
+    from backend.app.threat_intelligence.pipeline import EventPipelineManager
+    return EventPipelineManager.get_instance().consumer
+
+
+def get_threat_orchestrator():
+    from backend.app.threat_intelligence.orchestrator import ThreatIntelligenceOrchestrator
+    return ThreatIntelligenceOrchestrator.get_instance()
+
+
 def get_breadcrumb_service(
     db: Session = Depends(get_db),
     tenant_id: str = Depends(get_current_tenant),
