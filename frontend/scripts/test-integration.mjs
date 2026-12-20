@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
+const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const req = createRequire(import.meta.url);
-const esbuild = req(path.resolve('frontend/node_modules/esbuild'));
+const esbuild = req(path.join(frontendRoot, 'node_modules/esbuild'));
+
+function resolveFromFrontend(entry) {
+  return path.join(frontendRoot, entry.replace(/^frontend[\\/]/, ''));
+}
 
 function bundle(entry) {
   const out = esbuild.buildSync({
-    entryPoints: [path.resolve(entry)],
+    entryPoints: [resolveFromFrontend(entry)],
     bundle: true,
     format: 'esm',
     platform: 'neutral',
