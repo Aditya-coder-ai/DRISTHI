@@ -309,6 +309,34 @@ def test_multi_tenant_webhook_isolation(client: TestClient, test_db: Session):
     """Test that webhooks and deliveries are strictly isolated between tenants."""
     now = datetime.now(timezone.utc)
 
+    # Seed parent integration config and attack event required by FK constraints
+    test_db.add_all([
+        IntegrationConfig(
+            integration_id="intg-test-wh-01",
+            tenant_id=TENANT_A,
+            name="Tenant A Test Hook",
+            integration_type="webhook",
+            enabled=True,
+            status="configured",
+            config_metadata={"url": "https://example.com/tenant-a-hook", "events": ["*"]},
+            secret_storage="test-hook-000",
+        ),
+        AttackEvent(
+            event_id="evt-signed-001",
+            tenant_id=TENANT_A,
+            source_ip="198.51.100.10",
+            source_service="ssh",
+            asset_id="ssh-001",
+            event_type="command_execution",
+            severity="high",
+            status="executed",
+            timestamp=now,
+            activity={},
+            metadata_={},
+        ),
+    ])
+    test_db.flush()
+
     # Tenant A webhook delivery
     d_a = WebhookDelivery(
         delivery_id="dlv-private-a",

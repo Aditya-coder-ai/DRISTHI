@@ -11,7 +11,7 @@ from backend.app.models.asset import DeceptiveAsset
 from backend.app.models.breadcrumb import BreadcrumbLink, LateralMovementIncident
 from backend.app.models.event import AttackEvent
 from backend.app.models.honeytoken import Honeytoken
-from backend.app.models.tenant import Tenant
+from backend.tests.conftest import ensure_tenant
 
 TENANT_A = "tenant-apex-001"
 TENANT_B = "tenant-cyber-002"
@@ -19,9 +19,9 @@ TENANT_B = "tenant-cyber-002"
 
 @pytest.fixture(autouse=True)
 def seed_tenants_and_assets(test_db: Session):
+    ensure_tenant(test_db, TENANT_A, name="Apex Tenant")
+    ensure_tenant(test_db, TENANT_B, name="Cyber Tenant")
     test_db.add_all([
-        Tenant(tenant_id=TENANT_A, name="Apex Tenant", is_active=True),
-        Tenant(tenant_id=TENANT_B, name="Cyber Tenant", is_active=True),
         DeceptiveAsset(
             asset_id="ssh-001",
             tenant_id=TENANT_A,

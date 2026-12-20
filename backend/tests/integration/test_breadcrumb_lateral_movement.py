@@ -20,11 +20,11 @@ from backend.app.models.honeytoken import Honeytoken
 from backend.app.models.integration import IntegrationConfig
 from backend.app.models.mitre import MitreMapping
 from backend.app.models.session import AttackerSession
-from backend.app.models.tenant import Tenant
 from backend.app.models.webhook_delivery import WebhookDelivery
 from backend.app.services.breadcrumb_service import BreadcrumbCorrelationService
 from backend.app.services.ingestion_service import IngestionService
 from backend.app.services.webhook_service import WebhookDeliveryService
+from backend.tests.conftest import ORIG_DISPATCH_ASYNC, ORIG_DISPATCH_INCIDENT_ASYNC, ensure_tenant
 
 TENANT_A = "tenant-apex-001"
 TENANT_B = "tenant-cyber-002"
@@ -33,9 +33,9 @@ SYNTHETIC_WEBHOOK_SIGNING_KEY = "synthetic-local-test-signing-key-breadcrumb"
 
 @pytest.fixture(autouse=True)
 def seed_environment(test_db: Session):
+    ensure_tenant(test_db, TENANT_A, name="Apex Tenant")
+    ensure_tenant(test_db, TENANT_B, name="Cyber Tenant")
     test_db.add_all([
-        Tenant(tenant_id=TENANT_A, name="Apex Tenant", is_active=True),
-        Tenant(tenant_id=TENANT_B, name="Cyber Tenant", is_active=True),
         DeceptiveAsset(
             asset_id="ssh-001",
             tenant_id=TENANT_A,
@@ -152,6 +152,8 @@ def test_e2e_ssh_env_read_to_postgres_lateral_movement_and_webhook(client: TestC
     with caplog.at_level(logging.DEBUG), \
          patch("backend.app.services.ingestion_service.ws_manager.broadcast_sync", side_effect=ws_frames.append), \
          patch("backend.app.database.connection.SessionLocal", WorkerSessionLocal), \
+         patch.object(WebhookDeliveryService, "dispatch_async", ORIG_DISPATCH_ASYNC), \
+         patch.object(WebhookDeliveryService, "dispatch_incident_async", ORIG_DISPATCH_INCIDENT_ASYNC), \
          patch("backend.app.services.webhook_service._delivery_executor.submit", side_effect=track_submit), \
          patch("backend.app.services.webhook_service.is_ssrf_safe_url", return_value=(True, None)), \
          patch("backend.app.services.webhook_service.urllib.request.urlopen", side_effect=fake_urlopen):

@@ -9,13 +9,15 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
 
+from backend.app.models.asset import DeceptiveAsset
 from backend.app.models.event import AttackEvent
 from backend.app.models.honeytoken import Honeytoken
 from backend.app.models.incident import Incident
 from backend.app.models.integration import IntegrationConfig
-from backend.app.models.tenant import Tenant
 from backend.app.models.webhook_delivery import WebhookDelivery
 from backend.app.services.ingestion_service import IngestionService
+from backend.app.services.webhook_service import WebhookDeliveryService
+from backend.tests.conftest import ORIG_DISPATCH_INCIDENT_ASYNC, ensure_tenant
 
 TENANT_A = "tenant-apex-001"
 TENANT_B = "tenant-cyber-002"
@@ -24,9 +26,18 @@ SYNTHETIC_SIGNING_KEY = "synthetic-local-test-signing-key-incidents"
 
 @pytest.fixture(autouse=True)
 def seed_env(test_db: Session):
+    ensure_tenant(test_db, TENANT_A, name="Apex Tenant", webhook_alert_threshold="HIGH")
+    ensure_tenant(test_db, TENANT_B, name="Cyber Tenant", webhook_alert_threshold="CRITICAL")
     test_db.add_all([
-        Tenant(tenant_id=TENANT_A, name="Apex Tenant", is_active=True, webhook_alert_threshold="HIGH"),
-        Tenant(tenant_id=TENANT_B, name="Cyber Tenant", is_active=True, webhook_alert_threshold="CRITICAL"),
+        DeceptiveAsset(
+            asset_id="db-001",
+            tenant_id=TENANT_A,
+            name="Apex Finance Postgres",
+            asset_type="database_honeypot",
+            environment="production",
+            status="active",
+            config_metadata={"hostname": "db-cluster.internal", "port_pg": 5432, "service": "database"},
+        ),
         IntegrationConfig(
             integration_id="intg-inc-hook-a",
             tenant_id=TENANT_A,
@@ -136,6 +147,7 @@ def test_multi_step_kill_chain_collapses_and_deduplicates_webhooks(client: TestC
 
     with patch("backend.app.services.ingestion_service.ws_manager.broadcast_sync", side_effect=ws_frames.append), \
          patch("backend.app.database.connection.SessionLocal", WorkerSessionLocal), \
+         patch.object(WebhookDeliveryService, "dispatch_incident_async", ORIG_DISPATCH_INCIDENT_ASYNC), \
          patch("backend.app.services.webhook_service._delivery_executor.submit", side_effect=track_submit), \
          patch("backend.app.services.webhook_service.is_ssrf_safe_url", return_value=(True, None)), \
          patch("backend.app.services.webhook_service.urllib.request.urlopen", side_effect=fake_urlopen):

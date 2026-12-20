@@ -8,6 +8,7 @@ from backend.app.core.exceptions import CrossTenantAccessDeniedException
 from backend.app.models.asset import DeceptiveAsset
 from backend.app.schemas.asset import AssetCreate, AssetUpdate
 from backend.app.services.tenant_data_access import TenantDataAccess
+from backend.tests.conftest import ensure_tenant
 
 
 def test_multi_tenant_asset_isolation(client: TestClient):
@@ -118,6 +119,8 @@ def test_cross_tenant_asset_access_rejected(client: TestClient):
 
 def test_asset_data_access_layer_direct_isolation(test_db: Session):
     """Directly test TenantDataAccess asset enforcement methods."""
+    ensure_tenant(test_db, "tenant-alpha", name="Alpha Corp")
+    ensure_tenant(test_db, "tenant-beta", name="Beta Corp")
     da_alpha = TenantDataAccess(test_db, tenant_id="tenant-alpha")
     da_beta = TenantDataAccess(test_db, tenant_id="tenant-beta")
 

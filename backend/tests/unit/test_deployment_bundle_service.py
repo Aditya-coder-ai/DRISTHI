@@ -7,10 +7,10 @@ from sqlalchemy.orm import Session
 
 from backend.app.models.breadcrumb import BreadcrumbLink
 from backend.app.models.ingest_token import IngestToken
-from backend.app.models.tenant import Tenant
 from backend.app.schemas.ingest_token import DecoyPersona, GenerateBundleRequest
 from backend.app.services.deployment_bundle_service import DeploymentBundleService
 from backend.app.services.ingest_token_service import IngestTokenService
+from backend.tests.conftest import ensure_tenant
 from collector.forwarder import EventForwarder
 
 TENANT_A = "tenant-apex-001"
@@ -19,11 +19,8 @@ TENANT_B = "tenant-cyber-002"
 
 @pytest.fixture(autouse=True)
 def seed_tenants(test_db: Session):
-    test_db.add_all([
-        Tenant(tenant_id=TENANT_A, name="Apex Tenant", is_active=True),
-        Tenant(tenant_id=TENANT_B, name="Cyber Tenant", is_active=True),
-    ])
-    test_db.commit()
+    ensure_tenant(test_db, TENANT_A, name="Apex Tenant")
+    ensure_tenant(test_db, TENANT_B, name="Cyber Tenant")
 
 
 @pytest.mark.parametrize(

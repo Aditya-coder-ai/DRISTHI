@@ -8,18 +8,18 @@ from backend.app.models.asset import DeceptiveAsset
 from backend.app.models.breadcrumb import BreadcrumbLink
 from backend.app.models.event import AttackEvent
 from backend.app.models.honeytoken import Honeytoken
-from backend.app.models.tenant import Tenant
 from backend.app.schemas.incident import AlertTier
 from backend.app.services.alert_tiering_service import AlertTieringService
 from backend.app.services.incident_service import _compute_risk_score
+from backend.tests.conftest import ensure_tenant
 
 TENANT_A = "tenant-apex-001"
 
 
 @pytest.fixture(autouse=True)
 def seed_tiering_context(test_db: Session):
+    ensure_tenant(test_db, TENANT_A, name="Apex Tenant")
     test_db.add_all([
-        Tenant(tenant_id=TENANT_A, name="Apex Tenant", is_active=True),
         DeceptiveAsset(
             asset_id="ssh-001", tenant_id=TENANT_A, name="SSH", asset_type="ssh_honeypot", status="active"
         ),

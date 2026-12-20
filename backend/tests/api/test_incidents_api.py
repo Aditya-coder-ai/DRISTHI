@@ -6,8 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from backend.app.models.tenant import Tenant
 from backend.app.services.ingestion_service import IngestionService
+from backend.tests.conftest import ensure_tenant
 
 TENANT_A = "tenant-apex-001"
 TENANT_B = "tenant-cyber-002"
@@ -15,11 +15,8 @@ TENANT_B = "tenant-cyber-002"
 
 @pytest.fixture(autouse=True)
 def seed_tenants(test_db: Session):
-    test_db.add_all([
-        Tenant(tenant_id=TENANT_A, name="Apex Tenant", is_active=True, webhook_alert_threshold="HIGH"),
-        Tenant(tenant_id=TENANT_B, name="Cyber Tenant", is_active=True, webhook_alert_threshold="HIGH"),
-    ])
-    test_db.commit()
+    ensure_tenant(test_db, TENANT_A, name="Apex Tenant", webhook_alert_threshold="HIGH")
+    ensure_tenant(test_db, TENANT_B, name="Cyber Tenant", webhook_alert_threshold="HIGH")
 
 
 def test_incidents_list_filter_detail_timeline_and_status_patch(client: TestClient, test_db: Session):

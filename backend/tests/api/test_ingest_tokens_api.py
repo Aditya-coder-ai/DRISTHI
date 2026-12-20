@@ -7,8 +7,8 @@ from sqlalchemy.orm import Session
 
 from backend.app.models.asset import DeceptiveAsset
 from backend.app.models.ingest_token import IngestToken
-from backend.app.models.tenant import Tenant
 from backend.app.services.ingest_token_service import IngestTokenService
+from backend.tests.conftest import ensure_tenant
 
 TENANT_A = "tenant-apex-001"
 TENANT_B = "tenant-cyber-002"
@@ -16,9 +16,9 @@ TENANT_B = "tenant-cyber-002"
 
 @pytest.fixture(autouse=True)
 def seed_data(test_db: Session):
+    ensure_tenant(test_db, TENANT_A, name="Apex Tenant")
+    ensure_tenant(test_db, TENANT_B, name="Cyber Tenant")
     test_db.add_all([
-        Tenant(tenant_id=TENANT_A, name="Apex Tenant", is_active=True),
-        Tenant(tenant_id=TENANT_B, name="Cyber Tenant", is_active=True),
         DeceptiveAsset(
             asset_id="ssh-a-001", tenant_id=TENANT_A, name="Apex SSH", asset_type="ssh_honeypot", status="active"
         ),
