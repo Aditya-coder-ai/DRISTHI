@@ -173,6 +173,54 @@ def test_alembic_multi_tenant_migration_clean_backfill():
             htk_cols = {col["name"]: col for col in inspect(conn).get_columns("honeytokens")}
             assert htk_cols["token_value_masked"]["type"].length == 512
 
+            # Verify 0015 migration dropped legacy single-column UNIQUE(source_ip) on attacker_profiles
+            # while keeping composite uq_attacker_tenant_source_ip(tenant_id, source_ip)
+            atk_uqs = inspect(conn).get_unique_constraints("attacker_profiles")
+            assert not any((uq.get("column_names") or []) == ["source_ip"] for uq in atk_uqs)
+            assert any(
+                (uq.get("column_names") or []) == ["tenant_id", "source_ip"]
+                for uq in atk_uqs
+            )
+
+        # 3-pre. Verify two tenants can record the same source_ip in attacker_profiles at head
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO tenants (tenant_id, name, is_active) "
+                    "VALUES ('tenant-beta-002', 'Beta Tenant', TRUE)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO attacker_profiles ("
+                    "attacker_id, tenant_id, source_ip, first_seen, last_seen, total_events, "
+                    "total_sessions, highest_severity, attempted_usernames, attempted_commands, "
+                    "services_targeted, risk_score, created_at, updated_at"
+                    ") VALUES ("
+                    "'atk-mig-a', 'tenant-apex-001', '198.51.100.50', '2026-11-17 12:00:00', "
+                    "'2026-11-17 12:05:00', 1, 1, 'low', '[]', '[]', '[]', 1.0, "
+                    "'2026-11-17 12:00:00', '2026-11-17 12:00:00'"
+                    "), ("
+                    "'atk-mig-b', 'tenant-beta-002', '198.51.100.50', '2026-11-17 12:00:00', "
+                    "'2026-11-17 12:05:00', 1, 1, 'low', '[]', '[]', '[]', 1.0, "
+                    "'2026-11-17 12:00:00', '2026-11-17 12:00:00'"
+                    ")"
+                )
+            )
+            conn.execute(text("DELETE FROM attacker_profiles WHERE attacker_id IN ('atk-mig-a', 'atk-mig-b')"))
+            conn.execute(text("DELETE FROM tenants WHERE tenant_id = 'tenant-beta-002'"))
+
+        # Verify 0015 downgrade restores single-column UNIQUE(source_ip) and re-upgrade removes it
+        command.downgrade(alembic_cfg, "0014_widen_honeytoken_masked")
+        with engine.connect() as conn:
+            atk_uqs_down = inspect(conn).get_unique_constraints("attacker_profiles")
+            assert any((uq.get("column_names") or []) == ["source_ip"] for uq in atk_uqs_down)
+
+        command.upgrade(alembic_cfg, "head")
+        with engine.connect() as conn:
+            atk_uqs_up = inspect(conn).get_unique_constraints("attacker_profiles")
+            assert not any((uq.get("column_names") or []) == ["source_ip"] for uq in atk_uqs_up)
+
         # 3a. Verify 0014 downgrade safely truncates >128-char masked values and shrinks column to 128
         long_masked = "postgresql://db_canary_" + ("a" * 120) + ":****@db-cluster.corp.internal:5432/test_db"
         assert len(long_masked) > 128

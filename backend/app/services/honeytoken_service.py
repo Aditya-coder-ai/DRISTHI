@@ -1,6 +1,7 @@
 """Service for Honeytoken Generation, Rotation, Revocation, and Event Pipeline Integration."""
 
 import hashlib
+import re
 import secrets
 import string
 import uuid
@@ -87,6 +88,13 @@ class HoneytokenService:
             return cls._bound_masked_value("****" + raw[-2:])
         return cls._bound_masked_value(f"{raw[:prefix_len]}****{raw[-suffix_len:]}")
 
+    @staticmethod
+    def _safe_identifier(raw: str, max_len: int = 24) -> str:
+        """Converts free-text labels into short, SQL/shell-safe lowercase identifiers."""
+        slug = re.sub(r"[^a-z0-9]+", "_", (raw or "").lower()).strip("_")
+        slug = slug[:max_len].strip("_")
+        return slug or "decoy"
+
     @classmethod
     def generate_credentials(cls, token_type: str, name: str) -> Tuple[Dict[str, Any], str, str]:
         """
@@ -95,7 +103,8 @@ class HoneytokenService:
             Tuple of (raw_credentials_dict, primary_secret_for_hash, masked_representation)
         """
         token_type = token_type.lower()
-        clean_name = name.lower().replace(" ", "_")
+        raw_name_lower = (name or "").strip().lower()
+        safe_name = cls._safe_identifier(name, max_len=24)
 
         if token_type == HoneytokenType.AWS_IAM.value:
             # Canary AWS access key & secret
@@ -106,14 +115,14 @@ class HoneytokenService:
                 "access_key_id": access_key_id,
                 "secret_access_key": secret_key,
                 "region": "us-east-1",
-                "arn": f"arn:aws:iam::123456789012:user/canary-{clean_name}",
+                "arn": f"arn:aws:iam::123456789012:user/canary-{safe_name}",
             }
             masked = cls._bound_masked_value(f"{access_key_id[:12]}****-{access_key_id[-4:]}")
             return raw_creds, access_key_id, masked
 
         elif token_type == HoneytokenType.SSH_CREDENTIAL.value:
             # Fake SSH canary credentials
-            canary_user = f"canary_{clean_name}_{secrets.token_hex(2)}"
+            canary_user = f"canary_{safe_name}_{secrets.token_hex(2)}"
             canary_pass = f"Drishti#Canary#{secrets.token_hex(4)}!"
             fake_pubkey = (
                 f"ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC{secrets.token_urlsafe(32)} "
@@ -129,20 +138,24 @@ class HoneytokenService:
             return raw_creds, canary_pass, masked
 
         elif token_type == HoneytokenType.DATABASE_CREDENTIAL.value:
-            # Fake Database connection credentials
-            db_user = f"db_canary_{clean_name}"
+            # Fake Database connection credentials built from short, SQL-safe identifiers
+            # (readable lure label stays in Honeytoken.name and metadata only)
+            token_suffix = secrets.token_hex(4)
+            db_prefix = "rl_bait" if raw_name_lower.startswith(("rl bait", "rl_bait")) else "decoy"
+            db_user = f"db_canary_{token_suffix}"
+            db_name = f"{db_prefix}_{token_suffix}_db"
             db_pass = f"DrishtiDb#{secrets.token_hex(6)}"
-            conn_str = f"postgresql://{db_user}:{db_pass}@db-cluster.corp.internal:5432/{clean_name}_db"
+            conn_str = f"postgresql://{db_user}:{db_pass}@db-cluster.corp.internal:5432/{db_name}"
             raw_creds = {
                 "username": db_user,
                 "password": db_pass,
-                "database": f"{clean_name}_db",
+                "database": db_name,
                 "host": "db-cluster.corp.internal",
                 "port": 5432,
                 "connection_string": conn_str,
             }
             masked = cls._bound_masked_value(
-                f"postgresql://{db_user}:****@db-cluster.corp.internal:5432/{clean_name}_db"
+                f"postgresql://{db_user}:****@db-cluster.corp.internal:5432/{db_name}"
             )
             return raw_creds, db_pass, masked
 

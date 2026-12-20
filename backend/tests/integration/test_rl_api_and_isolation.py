@@ -214,8 +214,12 @@ def test_active_mode_lure_rate_limit_and_secret_redaction(client: TestClient, te
     assert bait_res.json()["action"] == "SURFACE_CROSS_SERVICE_BAIT"
     assert bait_res.json()["directive_payload"].get("provisioning_status") == "created"
     assert bait_res.json()["directive_payload"]["target_asset_id"] == "alpha-db-01"
-    assert len(bait_res.json()["directive_payload"]["token_value_masked"]) > 128
-    assert ":****@" in bait_res.json()["directive_payload"]["token_value_masked"]
+    bait_masked = bait_res.json()["directive_payload"]["token_value_masked"]
+    assert bait_masked.startswith("postgresql://db_canary_")
+    assert "/rl_bait_" in bait_masked
+    assert ":****@" in bait_masked
+    assert len(bait_masked) <= 128
+    assert not any(ch in bait_masked for ch in (" ", "(", ")", ">"))
     _assert_no_raw_secrets(bait_res.json())
 
     with patch("backend.app.services.rl_service.WebhookDeliveryService.dispatch_incident_async") as mock_wh:
@@ -588,7 +592,7 @@ def test_long_masked_postgres_honeytoken_and_bounded_masking(client: TestClient,
 
     _seed_two_tenants(client)
 
-    # 1. Realistic long DB honeytoken name produces >128-char masked URI with redacted password
+    # 1. Long RL bait name stays in metadata/name while DB username/db use short, SQL-safe identifiers
     svc = HoneytokenService(test_db, "tenant-alpha")
     long_name = "RL Bait alpha-ssh-01->alpha-db-01 " + ("seg-" * 10)
     token, raw_creds = svc.generate_honeytoken(
@@ -600,9 +604,31 @@ def test_long_masked_postgres_honeytoken_and_bounded_masking(client: TestClient,
     )
     persisted = test_db.query(Honeytoken).filter_by(token_id=token.token_id).first()
     assert persisted is not None
-    assert 128 < len(persisted.token_value_masked) <= HoneytokenService.MAX_MASKED_TOKEN_LENGTH
+    assert persisted.name == long_name.strip()
+    assert persisted.token_value_masked.startswith("postgresql://db_canary_")
+    assert "/rl_bait_" in persisted.token_value_masked
     assert ":****@" in persisted.token_value_masked
+    assert len(persisted.token_value_masked) <= 128
+    assert not any(ch in persisted.token_value_masked for ch in (" ", "(", ")", ">"))
     assert raw_creds["password"] not in persisted.token_value_masked
+
+    # 1b. Direct persistence of a >128-char masked value still succeeds on widened String(512) column
+    wide_masked = "postgresql://db_canary_" + ("a" * 120) + ":****@db-cluster.corp.internal:5432/wide_db"
+    assert 128 < len(wide_masked) <= HoneytokenService.MAX_MASKED_TOKEN_LENGTH
+    wide_token = Honeytoken(
+        token_id="htk-wide-mask-01",
+        tenant_id="tenant-alpha",
+        asset_id="alpha-db-01",
+        token_type="database_credential",
+        name="Wide Masked Column Regression",
+        token_value_masked=wide_masked,
+        token_hash="e" * 64,
+        status="active",
+        token_metadata={},
+    )
+    test_db.add(wide_token)
+    test_db.commit()
+    assert test_db.query(Honeytoken).filter_by(token_id="htk-wide-mask-01").first().token_value_masked == wide_masked
 
     # 2. Extreme >512-char URI is safely bounded and preserves masked marker without password leak
     synthetic_pw = "testpass000"

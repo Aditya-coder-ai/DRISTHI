@@ -883,7 +883,11 @@ class RLService:
             created_at=now,
         )
         self.db.add(log_entry)
-        self.db.commit()
+        try:
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
         self.db.refresh(log_entry)
 
         # Broadcast redacted rl.action_selected event over WebSocket

@@ -67,6 +67,8 @@ def test_tenant_scoped_data_retrieval(client):
     }
     res_a = client.post("/api/events", json=alpha_event)
     assert res_a.status_code == 201
+    assert res_a.json()["persisted"] == 1
+    assert res_a.json()["errors"] == []
 
     # Ingest event for Tenant Beta (same source IP to verify IP sharing without profile cross-talk)
     beta_event = {
@@ -84,6 +86,8 @@ def test_tenant_scoped_data_retrieval(client):
     }
     res_b = client.post("/api/events", json=beta_event)
     assert res_b.status_code == 201
+    assert res_b.json()["persisted"] == 1
+    assert res_b.json()["errors"] == []
 
     # 1. Query events as Tenant Alpha
     res_alpha_events = client.get("/api/events", headers={"X-Tenant-ID": "tenant-alpha"})
