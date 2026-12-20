@@ -26,10 +26,12 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: drishti-central-backend
+    # Threat Intel correlation sequences, attacker profiles, and 5-minute alert grouping caches
+    # are in-process state; keep Uvicorn explicitly pinned to a single worker (--workers 1).
     command:
       - sh
       - -c
-      - alembic upgrade head && exec python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+      - alembic upgrade head && exec python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --workers 1
     ports:
       - "8000:8000"
     volumes:

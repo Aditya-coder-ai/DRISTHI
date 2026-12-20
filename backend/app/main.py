@@ -120,5 +120,7 @@ app.include_router(websocket.router, tags=["WebSockets"])
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("backend.app.main:app", host="0.0.0.0", port=8000, reload=False)
+    # Threat Intel correlation sequences, attacker profiles, and 5-minute alert grouping caches
+    # are in-process state; keep Uvicorn pinned to a single worker.
+    uvicorn.run("backend.app.main:app", host="0.0.0.0", port=8000, reload=False, workers=1)
 
