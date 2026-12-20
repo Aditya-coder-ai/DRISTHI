@@ -17,7 +17,7 @@ from services.web.web_event_adapter import WebEventAdapter
 from shared.event_schema import ProtocolType
 
 
-SYNTHETIC_SERVICE_KEY = "test-drishti-e2e-key"
+SYNTHETIC_SERVICE_KEY = "test-key-000"
 
 
 def _auth_headers() -> dict:
@@ -33,7 +33,7 @@ def _to_payload(security_event, event_id: str) -> dict:
 def test_web_portal_decoy_e2e_redaction_mitre_and_dashboard(client, test_db, monkeypatch):
     """Web decoy login + bait config trigger persist redacted telemetry with MITRE mappings."""
     monkeypatch.setattr(settings, "BACKEND_API_KEY", SYNTHETIC_SERVICE_KEY)
-    synthetic_password = "synthetic-decoy-pass-42"
+    synthetic_password = "test-pass-000"
 
     login_evt = WebEventAdapter.normalize(
         {
@@ -107,7 +107,7 @@ def test_web_portal_decoy_e2e_redaction_mitre_and_dashboard(client, test_db, mon
 def test_database_decoy_postgres_and_mysql_e2e(client, test_db, monkeypatch):
     """PostgreSQL and MySQL decoy events ingest, classify, group, and update service analytics."""
     monkeypatch.setattr(settings, "BACKEND_API_KEY", SYNTHETIC_SERVICE_KEY)
-    synthetic_db_pw = "synthetic-db-pw-99"
+    synthetic_db_pw = "test-db-000"
 
     pg_fail = DatabaseEventAdapter.normalize(
         {
