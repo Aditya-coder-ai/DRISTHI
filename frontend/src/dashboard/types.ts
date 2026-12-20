@@ -37,6 +37,7 @@ export interface Incident {
   id: string;
   tenant_id: string;
   attacker_ip: string;
+  attacker_id?: string | null;
   status: IncidentStatus;
   severity: IncidentSeverity;
   risk_score: number;
@@ -359,10 +360,161 @@ export interface WebhookDelivery {
   created_at: string;
 }
 
+export type AlertSeverity = 'low' | 'medium' | 'high' | 'critical';
+export type AlertCategory = 'SSH' | 'FTP' | 'HTTP' | 'DATABASE' | 'HONEYTOKEN';
+export type AlertStatus = 'new' | 'acknowledged' | 'investigating' | 'resolved';
+
+export type KillChainStage =
+  | 'RECONNAISSANCE'
+  | 'INITIAL_ACCESS'
+  | 'EXECUTION'
+  | 'DISCOVERY'
+  | 'CREDENTIAL_ACCESS'
+  | 'LATERAL_MOVEMENT'
+  | 'EXFILTRATION';
+
+export type IntelligenceSubTab = 'detections' | 'mitre' | 'chains';
+
+export interface AlertMitreTechnique {
+  technique_id?: string;
+  name?: string;
+  technique_name?: string;
+  tactic?: string;
+  confidence?: number;
+}
+
+export interface SecurityAlert {
+  alert_id: string;
+  tenant_id: string;
+  title: string;
+  threat_category: string;
+  severity: string;
+  risk_score: number;
+  confidence: number;
+  description: string;
+  summary?: string | null;
+  source_ip?: string | null;
+  asset_id?: string | null;
+  session_id?: string | null;
+  attacker_id?: string | null;
+  related_event_ids: string[];
+  mitre_techniques: AlertMitreTechnique[];
+  evidence: Record<string, unknown>;
+  recommended_actions: string[];
+  status: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+  event_count?: number;
+}
+
+export interface PaginatedAlerts {
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  limit?: number | null;
+  items: SecurityAlert[];
+}
+
+export interface AlertListParams {
+  page?: number;
+  page_size?: number;
+  severity?: string;
+  threat_category?: string;
+  status?: string;
+  source_ip?: string;
+  asset_id?: string;
+  attacker_id?: string;
+}
+
+export interface AlertUpdatePatch {
+  status?: string;
+  summary?: string;
+  recommended_actions?: string[];
+}
+
+export interface ThreatOverview {
+  tenant_id: string;
+  total_alerts: number;
+  active_threats: number;
+  average_risk_score: number;
+  severity_breakdown: Record<string, number>;
+  top_techniques: Array<{ technique_id?: string; count?: number }>;
+  kill_chain_breakdown: Record<string, number>;
+  active_attackers: number;
+}
+
+export interface MitreTechniqueCount {
+  technique_id: string;
+  technique_name: string;
+  tactic: string;
+  count: number;
+  confidence_avg: number;
+}
+
+export interface MitreMatrix {
+  tactics: Record<string, MitreTechniqueCount[]>;
+  total_techniques_detected: number;
+}
+
+export interface CorrelatedSequence {
+  sequence_id: string;
+  tenant_id: string;
+  attacker_id?: string | null;
+  source_ip: string;
+  started_at: string;
+  last_updated: string;
+  stages: string[];
+  assets_involved: string[];
+  event_count: number;
+  narrative_summary: string;
+  risk_score: number;
+}
+
+export interface CorrelatedSequencesResponse {
+  total_sequences: number;
+  sequences: CorrelatedSequence[];
+}
+
+export interface AttackerNarrative {
+  attacker_id: string;
+  tenant_id: string;
+  source_ip: string;
+  sophistication: string;
+  risk_score: number;
+  severity: string;
+  story: string;
+  stages_observed: string[];
+  targeted_assets: string[];
+  recommendations: string[];
+  risk_trajectory?: string | null;
+}
+
+export interface AttackerTimelineMilestone {
+  timestamp: string;
+  event_id: string;
+  asset_id: string;
+  source_service: string;
+  event_type: string;
+  stage: string;
+  summary: string;
+  severity: string;
+  mitre_id?: string | null;
+}
+
+export interface AttackerTimeline {
+  attacker_id: string;
+  tenant_id: string;
+  source_ip: string;
+  first_seen: string;
+  last_seen: string;
+  milestones: AttackerTimelineMilestone[];
+}
+
 export interface LiveTelemetryItem {
   id: string;
   timestamp: string;
-  type: 'NEW_EVENT' | 'LATERAL_MOVEMENT_DETECTED' | 'incident.created' | 'incident.updated' | 'rl.action_selected';
+  type: 'NEW_EVENT' | 'NEW_ALERT' | 'LATERAL_MOVEMENT_DETECTED' | 'incident.created' | 'incident.updated' | 'rl.action_selected';
   severity: IncidentSeverity;
   message: string;
   service: string;
@@ -370,6 +522,7 @@ export interface LiveTelemetryItem {
 
 export type WsEvent =
   | { type: 'NEW_EVENT'; data: Record<string, unknown>; item: LiveTelemetryItem }
+  | { type: 'NEW_ALERT'; data: SecurityAlert; item: LiveTelemetryItem }
   | { type: 'LATERAL_MOVEMENT_DETECTED'; data: Record<string, unknown>; item: LiveTelemetryItem }
   | { type: 'incident.created'; data: Incident; item: LiveTelemetryItem }
   | { type: 'incident.updated'; data: Incident; item: LiveTelemetryItem }
@@ -384,5 +537,5 @@ export interface ToastMessage {
   severity: IncidentSeverity;
   title: string;
   message: string;
-  route?: 'overview' | 'breadcrumbs' | 'rl' | 'containment' | 'assets';
+  route?: 'overview' | 'intelligence' | 'breadcrumbs' | 'rl' | 'containment' | 'assets';
 }

@@ -5,7 +5,16 @@
  */
 
 import { formatTime, maskIp, pickFirstMitre, sanitizeText } from '../lib/bridgeCore';
-import type { Incident, IncidentSeverity, LiveTelemetryItem, RLDecision, WsEvent } from './types';
+import { redactIntelText, redactIntelValue } from './redaction';
+import type {
+  AlertMitreTechnique,
+  Incident,
+  IncidentSeverity,
+  LiveTelemetryItem,
+  RLDecision,
+  SecurityAlert,
+  WsEvent,
+} from './types';
 import { normalizeServiceLabel } from './ui';
 
 const BASE_DELAY_MS = 1000;
@@ -68,6 +77,69 @@ export function parseDashboardWsFrame(raw: string, expectedTenantId: string): Ws
       message: `${ip} ${asset} · ${evt}`,
     };
     return { type: 'NEW_EVENT', data, item };
+  }
+
+  if (type === 'NEW_ALERT') {
+    const alertId = typeof data.alert_id === 'string' && data.alert_id.trim() ? data.alert_id.trim() : '';
+    const title = typeof data.title === 'string' ? redactIntelText(data.title, '', 140) : '';
+    const category = typeof data.threat_category === 'string' ? data.threat_category.trim().toUpperCase() : '';
+    if (!alertId || (!title && !category)) {
+      return null;
+    }
+    const rawSev = typeof data.severity === 'string' ? data.severity.trim().toLowerCase() : 'medium';
+    const validSev = rawSev === 'critical' || rawSev === 'high' || rawSev === 'medium' || rawSev === 'low' ? rawSev : 'medium';
+    const telemetrySev: IncidentSeverity =
+      validSev === 'critical' ? 'CRITICAL' : validSev === 'high' ? 'HIGH' : validSev === 'medium' ? 'SUSPICIOUS' : 'NOISE';
+    const sourceIp = typeof data.source_ip === 'string' && data.source_ip.trim() ? data.source_ip.trim() : null;
+    const rawMitre = Array.isArray(data.mitre_techniques) ? data.mitre_techniques : [];
+    const mitreTechniques: AlertMitreTechnique[] = rawMitre
+      .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object' && !Array.isArray(m)))
+      .map((m) => ({
+        technique_id: typeof m.technique_id === 'string' ? redactIntelText(m.technique_id, '', 24) : undefined,
+        name: typeof m.name === 'string' ? redactIntelText(m.name, '', 80) : undefined,
+        technique_name: typeof m.technique_name === 'string' ? redactIntelText(m.technique_name, '', 80) : undefined,
+        tactic: typeof m.tactic === 'string' ? redactIntelText(m.tactic, '', 48) : undefined,
+        confidence: typeof m.confidence === 'number' ? m.confidence : undefined,
+      }));
+    const rawEvidence =
+      data.evidence && typeof data.evidence === 'object' && !Array.isArray(data.evidence)
+        ? (redactIntelValue(data.evidence) as Record<string, unknown>)
+        : {};
+    const alert: SecurityAlert = {
+      alert_id: alertId,
+      tenant_id: expectedTenantId,
+      title: title || `${category || 'SECURITY'} alert`,
+      threat_category: category || 'SSH',
+      severity: validSev,
+      risk_score: typeof data.risk_score === 'number' && Number.isFinite(data.risk_score) ? data.risk_score : 0,
+      confidence: typeof data.confidence === 'number' && Number.isFinite(data.confidence) ? data.confidence : 0,
+      description: redactIntelText(data.description, title || 'Rule detection triggered.', 320),
+      summary: data.summary ? redactIntelText(data.summary, '', 512) : null,
+      source_ip: sourceIp,
+      asset_id: typeof data.asset_id === 'string' ? data.asset_id : null,
+      session_id: typeof data.session_id === 'string' ? data.session_id : null,
+      attacker_id: typeof data.attacker_id === 'string' ? data.attacker_id : null,
+      related_event_ids: Array.isArray(data.related_event_ids) ? data.related_event_ids.map(String) : [],
+      mitre_techniques: mitreTechniques,
+      evidence: rawEvidence,
+      recommended_actions: Array.isArray(data.recommended_actions)
+        ? data.recommended_actions.map((a) => redactIntelText(a, '', 200)).filter(Boolean)
+        : [],
+      status: typeof data.status === 'string' ? data.status.toLowerCase() : 'new',
+      created_at: typeof data.created_at === 'string' ? data.created_at : ts,
+      updated_at: typeof data.updated_at === 'string' ? data.updated_at : ts,
+      event_count: typeof data.event_count === 'number' ? data.event_count : undefined,
+    };
+    const maskedSource = sourceIp ? maskIp(sourceIp) || sanitizeText(sourceIp, 'ip', 18) : 'ip';
+    const item: LiveTelemetryItem = {
+      id: `alt-${alert.alert_id}`,
+      timestamp: alert.updated_at || ts,
+      type: 'NEW_ALERT',
+      severity: telemetrySev,
+      service: normalizeServiceLabel(alert.threat_category || alert.asset_id || 'decoy'),
+      message: `${maskedSource} · ${sanitizeText(alert.title, 'Rule alert', 48)}`,
+    };
+    return { type: 'NEW_ALERT', data: alert, item };
   }
 
   if (type === 'LATERAL_MOVEMENT_DETECTED') {

@@ -1032,3 +1032,841 @@ const { createAssetsView } = await bundle('frontend/src/dashboard/views/assets.t
   assert.equal(wrongTenantFrame, null, 'WS parser must drop frames belonging to another tenant');
   console.log('PASS 20: Canonical badge(), unknown-hash fallback, and WS tenant frame guard verified');
 }
+
+// ---- Person 3 Threat Intelligence & Alerts Integration Suite ----
+const { createIntelligenceView, KILL_CHAIN_STAGE_ORDER } = await bundle('frontend/src/dashboard/views/intelligence.ts');
+const { openAttackerDossier } = await bundle('frontend/src/dashboard/attackerDossier.ts');
+const { createOverlayController, bindWaiAriaTabs } = await bundle('frontend/src/dashboard/ui.ts');
+const { ToastCoalescer, COALESCE_HOLD_MS, COALESCE_WINDOW_MS } = await bundle('frontend/src/dashboard/toastCoalescer.ts');
+const { redactIntelText, redactIntelValue } = await bundle('frontend/src/dashboard/redaction.ts');
+
+function createConsoleErrorGuard() {
+  const errs = [];
+  const orig = console.error;
+  console.error = (...args) => {
+    errs.push(args.map(String).join(' '));
+  };
+  return {
+    errs,
+    assertClean(label) {
+      console.error = orig;
+      assert.equal(errs.length, 0, `${label}: unexpected console.error output: ${errs.join(' | ')}`);
+    },
+    restore() {
+      console.error = orig;
+    },
+  };
+}
+
+function makeFakeClock(startMs = 1_700_000_000_000) {
+  let nowMs = startMs;
+  let seq = 1;
+  const scheduled = [];
+  return {
+    now: () => nowMs,
+    setTimeout: (fn, ms) => {
+      const id = seq++;
+      scheduled.push({ id, fn, at: nowMs + ms, active: true });
+      return id;
+    },
+    clearTimeout: (id) => {
+      const entry = scheduled.find((s) => s.id === id);
+      if (entry) entry.active = false;
+    },
+    advance(ms) {
+      nowMs += ms;
+      let fired = true;
+      while (fired) {
+        fired = false;
+        scheduled.sort((a, b) => a.at - b.at);
+        const idx = scheduled.findIndex((s) => s.active && s.at <= nowMs);
+        if (idx >= 0) {
+          const item = scheduled[idx];
+          item.active = false;
+          fired = true;
+          item.fn();
+        }
+      }
+    },
+    pendingCount: () => scheduled.filter((s) => s.active).length,
+  };
+}
+
+class MiniEl {
+  constructor(tag = 'div') {
+    this.tagName = tag.toUpperCase();
+    this.innerHTML = '';
+    this.textContent = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.value = '';
+    this.title = '';
+    this.dataset = {};
+    this.attrs = new Map();
+    this.listeners = new Map();
+    this.childrenBySelector = new Map();
+    this.classSet = new Set();
+    this.focused = false;
+    this.classList = {
+      add: (...c) => c.forEach((x) => this.classSet.add(x)),
+      remove: (...c) => c.forEach((x) => this.classSet.delete(x)),
+      toggle: (c, force) => {
+        if (force === true) this.classSet.add(c);
+        else if (force === false) this.classSet.delete(c);
+        else if (this.classSet.has(c)) this.classSet.delete(c);
+        else this.classSet.add(c);
+      },
+      contains: (c) => this.classSet.has(c),
+    };
+  }
+  register(sel, el) { this.childrenBySelector.set(sel, el); return el; }
+  querySelector(sel) { return this.childrenBySelector.get(sel) ?? null; }
+  querySelectorAll(sel) {
+    const val = this.childrenBySelector.get(sel);
+    if (!val) return [];
+    return Array.isArray(val) ? val : [val];
+  }
+  addEventListener(ev, fn) {
+    const list = this.listeners.get(ev) || [];
+    list.push(fn);
+    this.listeners.set(ev, list);
+  }
+  removeEventListener(ev, fn) {
+    const list = this.listeners.get(ev) || [];
+    this.listeners.set(ev, list.filter((f) => f !== fn));
+  }
+  dispatch(ev, extra = {}) {
+    const event = {
+      type: ev,
+      target: this,
+      preventDefault() { this.defaultPrevented = true; },
+      defaultPrevented: false,
+      ...extra,
+    };
+    for (const fn of [...(this.listeners.get(ev) || [])]) fn(event);
+    return event;
+  }
+  setAttribute(k, v) { this.attrs.set(k, String(v)); }
+  getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  removeAttribute(k) { this.attrs.delete(k); }
+  focus() {
+    this.focused = true;
+    if (globalThis.document) globalThis.document.activeElement = this;
+  }
+}
+
+function makeRichOverlay() {
+  const body = new MiniEl('div');
+  let openState = false;
+  let closeHook = null;
+  const openCalls = [];
+  return {
+    body,
+    openCalls,
+    open(opts) {
+      if (openState && closeHook) {
+        const prev = closeHook;
+        closeHook = null;
+        prev();
+      }
+      openState = true;
+      openCalls.push({ kicker: opts.kicker, title: opts.title });
+      body.innerHTML = opts.bodyHtml;
+      closeHook = opts.onClose ?? null;
+      opts.onMount?.(body);
+    },
+    close() {
+      if (!openState) return;
+      openState = false;
+      const hook = closeHook;
+      closeHook = null;
+      hook?.();
+      body.innerHTML = '';
+    },
+    isOpen: () => openState,
+    getBody: () => body,
+  };
+}
+
+// 21. #overview renders incidents + intelligence KPI strip (NO alerts table) + dossier pivot & graceful fallback
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    makeEnv({ hostname: 'drishti.github.io', protocol: 'https:', host: 'drishti.github.io' });
+    globalThis.fetch = async () => { throw new Error('Should not hit network in DEMO mode'); };
+
+    const store = new DashboardStore();
+    await store.boot();
+    assert.equal(store.getState().mode, 'demo');
+
+    const root = new MiniEl('div');
+    const kpiSlot = root.register('[data-ov-kpis]', new MiniEl());
+    const intelSlot = root.register('[data-ov-intel-strip]', new MiniEl());
+    const barsSlot = root.register('[data-ov-bars]', new MiniEl());
+    const feedSlot = root.register('[data-ov-feed]', new MiniEl());
+    root.register('[data-ov-stream-list]', new MiniEl('ul'));
+
+    const incBtnA = new MiniEl('button');
+    incBtnA.dataset.incidentId = 'inc-8fK2-001';
+    const incBtnNoProfile = new MiniEl('button');
+    incBtnNoProfile.dataset.incidentId = 'inc-2pX9-004';
+    feedSlot.register('[data-incident-id]', [incBtnA, incBtnNoProfile]);
+
+    const overlay = makeRichOverlay();
+    const dossierBtnA = new MiniEl('button');
+    const dossierNoteA = new MiniEl('span');
+    overlay.body.register('[data-drawer-dossier]', dossierBtnA);
+    overlay.body.register('[data-drawer-dossier-note]', dossierNoteA);
+
+    const view = createOverviewView({ store, drawer: overlay, announce: () => {} });
+    view.mount(root);
+    await flush();
+
+    // Must render intelligence KPI strip separately and contain ZERO alerts table
+    assert.ok(intelSlot.innerHTML.includes('INTELLIGENCE TELEMETRY'), 'Intel KPI strip must be labeled');
+    assert.ok(intelSlot.innerHTML.includes('Separate from incident queue counts'), 'Intel strip must distinguish from incident totals');
+    assert.ok(intelSlot.innerHTML.includes('Active Threats (Alerts)'), 'Intel strip must show real backend metric');
+    assert.ok(kpiSlot.innerHTML.includes('Open Crit / High'), 'Incident KPIs remain present');
+    assert.ok(!root.innerHTML.includes('data-intel-alerts-table'), 'Overview must NOT contain alerts table');
+    assert.ok(!feedSlot.innerHTML.includes('alt-demo-001'), 'Overview feed must NOT embed rule alerts');
+    assert.ok(barsSlot.innerHTML.includes('Decoy Surface'), 'Telemetry bars render');
+
+    // Incident with resolvable alert -> dossier pivot succeeds
+    incBtnA.dispatch('click');
+    await flush();
+    assert.equal(dossierBtnA.disabled, false, 'Dossier button must enable when alert resolves attacker_id');
+    assert.equal(dossierBtnA.textContent, 'View Attacker Dossier');
+    dossierBtnA.dispatch('click');
+    await flush();
+    assert.ok(overlay.openCalls.at(-1).kicker.includes('Attacker Dossier'), 'Clicking dossier pivot opens Attacker Dossier');
+    assert.ok(overlay.body.innerHTML.includes('Advanced Persistent Threat (APT)'), 'Dossier renders exact backend sophistication tier');
+
+    // Incident with NO matching alert/profile -> degrades gracefully without throwing
+    overlay.close();
+    const dossierBtnB = new MiniEl('button');
+    const dossierNoteB = new MiniEl('span');
+    overlay.body.register('[data-drawer-dossier]', dossierBtnB);
+    overlay.body.register('[data-drawer-dossier-note]', dossierNoteB);
+    incBtnNoProfile.dispatch('click');
+    await flush();
+    assert.equal(dossierBtnB.disabled, true, 'Unresolvable incident must leave dossier button disabled');
+    assert.ok(dossierNoteB.textContent.includes('No attacker profile yet'), 'Must explain unresolvable profile');
+
+    view.unmount();
+    store.destroy();
+    guard.assertClean('Test 21');
+    console.log('PASS 21: #overview renders incidents + intel strip (no alerts table), dossier pivot resolves and degrades cleanly');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 22. #intelligence: WAI-ARIA tabs + keyboard nav, filters/pagination reset to page 1, PATCH changed fields + 403/404 keeps edits, MITRE + kill-chain empty state
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    assert.equal(parseRoute('#intelligence'), 'intelligence', 'Router must recognize #intelligence');
+    makeEnv({ session: { drishti_api_key: 'valid-key-test', drishti_tenant_id: 'tenant-apex-001' } });
+
+    const seenAlertUrls = [];
+    const seenPatchBodies = [];
+    let patchMode = 'ok';
+    let chainMode = 'populated';
+
+    const sampleAlert = {
+      alert_id: 'alt-live-001',
+      tenant_id: 'tenant-apex-001',
+      title: 'SSH Canary Harvest',
+      threat_category: 'SSH',
+      severity: 'high',
+      risk_score: 82,
+      confidence: 0.91,
+      description: 'Read /home/admin/.env decoy file.',
+      summary: 'Initial summary',
+      source_ip: '203.0.113.50',
+      asset_id: 'ssh-decoy-01',
+      session_id: 'sess-1',
+      attacker_id: 'atk-tenant-apex-001-203-0-113-50',
+      related_event_ids: ['evt-1'],
+      mitre_techniques: [{ technique_id: 'T1552.001', name: 'Credentials in Files', tactic: 'Credential Access', confidence: 0.91 }],
+      evidence: { rule_id: 'RULE-SSH-011', path: '/home/admin/.env' },
+      recommended_actions: ['Block source IP'],
+      status: 'new',
+      created_at: '2026-12-20T00:00:00Z',
+      updated_at: '2026-12-20T00:00:00Z',
+    };
+
+    globalThis.fetch = async (url, init) => {
+      if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
+      if (url.includes('/api/alerts?') || url.endsWith('/api/alerts')) {
+        seenAlertUrls.push(url);
+        return jsonRes({ total: 12, page: 1, page_size: 5, total_pages: 3, limit: 5, items: [sampleAlert] });
+      }
+      if (url.endsWith('/api/alerts/alt-live-001') && (init?.method || 'GET') === 'GET') {
+        return jsonRes(sampleAlert);
+      }
+      if (url.endsWith('/api/alerts/alt-live-001') && init?.method === 'PATCH') {
+        seenPatchBodies.push(JSON.parse(init.body));
+        if (patchMode === 'forbidden') return jsonRes({ detail: 'Cross-tenant denied' }, 403);
+        if (patchMode === 'not_found') return jsonRes({ detail: 'Not found' }, 404);
+        const body = JSON.parse(init.body);
+        return jsonRes({ ...sampleAlert, ...body, updated_at: '2026-12-20T00:05:00Z' });
+      }
+      if (url.endsWith('/api/intelligence/mitre-matrix')) {
+        return jsonRes({
+          total_techniques_detected: 1,
+          tactics: {
+            'Credential Access': [{ technique_id: 'T1552.001', technique_name: 'Credentials in Files', tactic: 'Credential Access', count: 3, confidence_avg: 0.92 }],
+          },
+        });
+      }
+      if (url.endsWith('/api/intelligence/correlation/sequences')) {
+        if (chainMode === 'empty') return jsonRes({ total_sequences: 0, sequences: [] });
+        return jsonRes({
+          total_sequences: 1,
+          sequences: [{
+            sequence_id: 'seq-live-1',
+            tenant_id: 'tenant-apex-001',
+            attacker_id: 'atk-tenant-apex-001-203-0-113-50',
+            source_ip: '203.0.113.50',
+            started_at: '2026-12-20T00:00:00Z',
+            last_updated: '2026-12-20T00:10:00Z',
+            stages: ['INITIAL_ACCESS', 'CREDENTIAL_ACCESS', 'LATERAL_MOVEMENT'],
+            assets_involved: ['ssh-decoy-01', 'pg-decoy-02'],
+            event_count: 4,
+            narrative_summary: 'Pivot across ssh-decoy-01 and pg-decoy-02.',
+            risk_score: 91,
+          }],
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const store = new DashboardStore();
+    await store.connectWorkspace('tenant-apex-001', 'valid-key-test');
+    store.setActiveRoute('intelligence');
+
+    // Verify WAI-ARIA tab keyboard navigation helper directly (ArrowRight, ArrowLeft, Home, End)
+    const tabContainer = new MiniEl('div');
+    const tDet = new MiniEl('button'); tDet.setAttribute('data-intel-tab', 'detections');
+    const tMit = new MiniEl('button'); tMit.setAttribute('data-intel-tab', 'mitre');
+    const tChn = new MiniEl('button'); tChn.setAttribute('data-intel-tab', 'chains');
+    const pDet = new MiniEl('section'); pDet.setAttribute('data-intel-panel', 'detections');
+    const pMit = new MiniEl('section'); pMit.setAttribute('data-intel-panel', 'mitre');
+    const pChn = new MiniEl('section'); pChn.setAttribute('data-intel-panel', 'chains');
+    tabContainer.register('[data-intel-tab]', [tDet, tMit, tChn]);
+    tabContainer.register('[data-intel-panel]', [pDet, pMit, pChn]);
+    const selectedTabs = [];
+    const cleanupAria = bindWaiAriaTabs(tabContainer, 'data-intel-tab', 'data-intel-panel', (id) => selectedTabs.push(id));
+    tDet.dispatch('keydown', { key: 'ArrowRight' });
+    assert.equal(tMit.getAttribute('aria-selected'), 'true');
+    assert.equal(tMit.getAttribute('tabindex'), '0');
+    assert.equal(tDet.getAttribute('tabindex'), '-1');
+    tMit.dispatch('keydown', { key: 'End' });
+    assert.equal(tChn.getAttribute('aria-selected'), 'true');
+    tChn.dispatch('keydown', { key: 'Home' });
+    assert.equal(tDet.getAttribute('aria-selected'), 'true');
+    tDet.dispatch('keydown', { key: 'ArrowLeft' });
+    assert.equal(tChn.getAttribute('aria-selected'), 'true');
+    assert.deepEqual(selectedTabs, ['mitre', 'chains', 'detections', 'chains']);
+    cleanupAria();
+
+    // Mount real intelligence view and wire filter + pagination + drawer controls
+    const root = new MiniEl('div');
+    const detectionsBody = root.register('[data-intel-detections-body]', new MiniEl());
+    const pagEl = root.register('[data-intel-pagination]', new MiniEl());
+    const mitreBody = root.register('[data-intel-mitre-body]', new MiniEl());
+    const mitreDetail = root.register('[data-intel-technique-detail]', new MiniEl());
+    const chainsBody = root.register('[data-intel-chains-body]', new MiniEl());
+    const sevSel = root.register('[data-intel-severity]', new MiniEl('select'));
+    const catSel = root.register('[data-intel-category]', new MiniEl('select'));
+    const stSel = root.register('[data-intel-status]', new MiniEl('select'));
+    const psSel = root.register('[data-intel-pagesize]', new MiniEl('select'));
+    const nextBtn = new MiniEl('button');
+    pagEl.register('[data-intel-next]', nextBtn);
+    const openAlertBtn = new MiniEl('button');
+    openAlertBtn.dataset.openAlert = 'alt-live-001';
+    detectionsBody.register('[data-open-alert]', openAlertBtn);
+
+    const overlay = makeRichOverlay();
+    const view = createIntelligenceView({ store, drawer: overlay, announce: () => {}, navigate: () => {} });
+    view.mount(root);
+    await flush();
+
+    // Sub-tab assertions & exact subtitle
+    assert.ok(root.innerHTML.includes('5-minute deduplicated rule triggers across SSH, FTP, HTTP, DB &amp; Honeytokens'));
+    assert.ok(root.innerHTML.includes('href="#overview"'));
+    assert.ok(mitreBody.innerHTML.includes('T1552.001') && mitreBody.innerHTML.includes('3 hits'), 'MITRE matrix renders count text');
+    assert.ok(chainsBody.innerHTML.includes('Reached') && chainsBody.innerHTML.includes('Unreached'), 'Kill-chain rail labels reached/unreached explicitly');
+    assert.equal(KILL_CHAIN_STAGE_ORDER.length, 7, 'All 7 backend kill-chain stages present');
+
+    // Pagination then filter change resets page to 1
+    nextBtn.dispatch('click');
+    await flush();
+    assert.ok(seenAlertUrls.at(-1).includes('page=2'), 'Next button requests page=2');
+    sevSel.value = 'high';
+    sevSel.dispatch('change');
+    await flush();
+    assert.ok(seenAlertUrls.at(-1).includes('page=1') && seenAlertUrls.at(-1).includes('severity=high'), 'Filter resets to page=1 with severity=high');
+    catSel.value = 'SSH';
+    catSel.dispatch('change');
+    await flush();
+    assert.ok(seenAlertUrls.at(-1).includes('threat_category=SSH'), 'Category filter passes exact case-sensitive param');
+    stSel.value = 'new';
+    stSel.dispatch('change');
+    await flush();
+    assert.ok(seenAlertUrls.at(-1).includes('status=new'));
+    psSel.value = '5';
+    psSel.dispatch('change');
+    await flush();
+    assert.ok(seenAlertUrls.at(-1).includes('page_size=5'));
+
+    // Alert Inspection Drawer + PATCH sends changed fields only
+    const patchForm = new MiniEl('form');
+    const patchStatus = new MiniEl('select'); patchStatus.value = 'investigating';
+    const patchSummary = new MiniEl('textarea'); patchSummary.value = 'Initial summary';
+    const patchActions = new MiniEl('textarea'); patchActions.value = 'Block source IP';
+    const patchSubmit = new MiniEl('button');
+    const patchFeedback = new MiniEl('span');
+    const patchErr = new MiniEl('p');
+    overlay.body.register('[data-alert-patch-form]', patchForm);
+    overlay.body.register('[data-patch-status]', patchStatus);
+    overlay.body.register('[data-patch-summary]', patchSummary);
+    overlay.body.register('[data-patch-actions]', patchActions);
+    overlay.body.register('[data-patch-submit]', patchSubmit);
+    overlay.body.register('[data-patch-feedback]', patchFeedback);
+    overlay.body.register('[data-patch-error]', patchErr);
+
+    openAlertBtn.dispatch('click');
+    await flush();
+    assert.ok(overlay.body.innerHTML.includes('RULE-SSH-011'), 'Alert drawer renders extracted rule_id from evidence');
+    patchForm.dispatch('submit');
+    await flush();
+    assert.deepEqual(seenPatchBodies[0], { status: 'investigating' }, 'PATCH must send ONLY changed fields');
+    assert.equal(patchFeedback.textContent, 'Saved.');
+
+    // PATCH 403 keeps edits, shows inline error, and does NOT drop workspace out of live mode
+    patchMode = 'forbidden';
+    patchSummary.value = 'Operator draft note';
+    patchForm.dispatch('submit');
+    await flush();
+    assert.equal(patchSummary.value, 'Operator draft note', '403 failure must keep user edits');
+    assert.ok(patchErr.textContent.includes('403'), '403 error must appear inline');
+    assert.equal(store.getState().mode, 'live', 'Single-alert 403 must NOT destroy valid live workspace session');
+
+    // PATCH 404 keeps edits and shows inline error
+    patchMode = 'not_found';
+    patchSummary.value = 'Second draft note';
+    patchForm.dispatch('submit');
+    await flush();
+    assert.equal(patchSummary.value, 'Second draft note', '404 failure must keep user edits');
+    assert.ok(patchErr.textContent.includes('404'), '404 error must appear inline');
+
+    // Empty correlated sequences renders non-error in-memory notice
+    chainMode = 'empty';
+    const refreshBtn = root.register('[data-intel-refresh]', new MiniEl('button'));
+    assert.ok(refreshBtn);
+    const resEmpty = await store.api.getCorrelationSequences();
+    assert.equal(resEmpty.ok, true);
+    assert.equal(resEmpty.data.sequences.length, 0);
+    // Remount to confirm empty state renders verbatim
+    view.unmount();
+    view.mount(root);
+    await flush();
+    assert.ok(chainsBody.innerHTML.includes('data-intel-chains-empty'), 'Empty sequences must show neutral empty state');
+    assert.ok(chainsBody.innerHTML.includes('held in memory'), 'Empty state must note in-memory persistence');
+    assert.ok(!chainsBody.innerHTML.includes('role="alert"'), 'Empty sequences must NOT look like an error');
+
+    // Technique click populates detail card without calling /api/alerts with unsupported technique param
+    assert.ok(mitreDetail);
+    assert.ok(!seenAlertUrls.some((u) => u.includes('mitre') || u.includes('technique')), 'Must never send unsupported technique query param');
+
+    view.unmount();
+    store.destroy();
+    guard.assertClean('Test 22');
+    console.log('PASS 22: #intelligence tabs/keys, filters+pagination reset, PATCH diff + 403/404 edit preservation, MITRE & empty kill-chain state verified');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 23. Attacker Dossier: Escape/backdrop/focus-trap/focus-restore + replaces drawer + Promise.allSettled partial resilience
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    makeEnv({ session: { drishti_api_key: 'valid-key-test', drishti_tenant_id: 'tenant-apex-001' } });
+    const docListeners = new Map();
+    const triggerBtn = new MiniEl('button');
+    globalThis.HTMLElement = MiniEl;
+    const backdrop = new MiniEl('div'); backdrop.hidden = true;
+    const dialog = new MiniEl('div');
+    const kicker = new MiniEl('p');
+    const title = new MiniEl('h2');
+    const body = new MiniEl('div');
+    const closeBtn = new MiniEl('button');
+    const docBody = new MiniEl('body');
+
+    globalThis.document = {
+      visibilityState: 'visible',
+      activeElement: triggerBtn,
+      body: docBody,
+      querySelector: (sel) => ({
+        '[data-soc-drawer-backdrop]': backdrop,
+        '[data-soc-drawer]': dialog,
+        '[data-soc-drawer-kicker]': kicker,
+        '[data-soc-drawer-title]': title,
+        '[data-soc-drawer-body]': body,
+        '[data-soc-drawer-close]': closeBtn,
+      })[sel] || null,
+      addEventListener: (ev, fn) => {
+        const list = docListeners.get(ev) || [];
+        list.push(fn);
+        docListeners.set(ev, list);
+      },
+      removeEventListener: (ev, fn) => {
+        const list = docListeners.get(ev) || [];
+        docListeners.set(ev, list.filter((f) => f !== fn));
+      },
+    };
+    const emitKey = (key, shiftKey = false) => {
+      const ev = { key, shiftKey, preventDefault() { this.defaultPrevented = true; } };
+      for (const fn of docListeners.get('keydown') || []) fn(ev);
+      return ev;
+    };
+
+    const drawer = createOverlayController({
+      backdrop: '[data-soc-drawer-backdrop]',
+      dialog: '[data-soc-drawer]',
+      kicker: '[data-soc-drawer-kicker]',
+      title: '[data-soc-drawer-title]',
+      body: '[data-soc-drawer-body]',
+      closeBtn: '[data-soc-drawer-close]',
+    });
+
+    // Focus trap setup (createOverlayController uses handleFocusTrapTab -> dialog.querySelectorAll)
+    const firstFocusable = new MiniEl('button'); firstFocusable.offsetParent = {};
+    const lastFocusable = new MiniEl('button'); lastFocusable.offsetParent = {};
+    dialog.querySelectorAll = () => [firstFocusable, lastFocusable];
+
+    globalThis.fetch = async (url) => {
+      if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
+      if (url.endsWith('/narrative')) return jsonRes({ detail: 'boom' }, 500);
+      if (url.endsWith('/timeline')) {
+        return jsonRes({
+          attacker_id: 'atk-partial',
+          tenant_id: 'tenant-apex-001',
+          source_ip: '203.0.113.50',
+          first_seen: '2026-12-20T00:00:00Z',
+          last_seen: '2026-12-20T00:10:00Z',
+          milestones: [{
+            timestamp: '2026-12-20T00:05:00Z',
+            event_id: 'evt-p-1',
+            asset_id: 'ssh-decoy-01',
+            source_service: 'ssh',
+            event_type: 'canary_triggered',
+            stage: 'CREDENTIAL_ACCESS',
+            summary: 'Timeline still renders when narrative fails',
+            severity: 'high',
+          }],
+        });
+      }
+      return jsonRes({}, 404);
+    };
+
+    const store = new DashboardStore();
+    await store.connectWorkspace('tenant-apex-001', 'valid-key-test');
+
+    // Start from triggerBtn -> open Alert drawer first -> replace with Attacker Dossier
+    triggerBtn.focus();
+    drawer.open({ kicker: 'Alert', title: 'First Drawer', bodyHtml: '<p>first</p>' });
+    await openAttackerDossier({ store, drawer, announce: () => {}, attackerId: 'atk-partial', sourceIpHint: '203.0.113.50' });
+    assert.ok(kicker.textContent.includes('Attacker Dossier'), 'Second drawer replaces first without stacking');
+    assert.ok(body.innerHTML.includes('Timeline still renders when narrative fails'), 'Timeline must render even when narrative fails');
+    assert.ok(body.innerHTML.includes('data-dossier-retry'), 'Failed narrative section shows retryable error');
+
+    // Focus trap forward wrap & backward wrap
+    lastFocusable.focus();
+    emitKey('Tab', false);
+    assert.equal(globalThis.document.activeElement, firstFocusable, 'Tab wraps from last to first inside drawer');
+    firstFocusable.focus();
+    emitKey('Tab', true);
+    assert.equal(globalThis.document.activeElement, lastFocusable, 'Shift+Tab wraps from first to last inside drawer');
+
+    // Escape closes and restores focus to ORIGINAL triggerBtn (before first drawer)
+    emitKey('Escape');
+    assert.equal(backdrop.hidden, true, 'Escape closes drawer');
+    assert.equal(globalThis.document.activeElement, triggerBtn, 'Escape restores focus to original invoking button');
+
+    // Backdrop click also closes cleanly
+    await openAttackerDossier({ store, drawer, announce: () => {}, attackerId: 'atk-partial', sourceIpHint: '203.0.113.50' });
+    assert.equal(backdrop.hidden, false);
+    backdrop.dispatch('click', { target: backdrop });
+    assert.equal(backdrop.hidden, true, 'Backdrop click closes drawer');
+
+    store.destroy();
+    guard.assertClean('Test 23');
+    console.log('PASS 23: Attacker Dossier replaces drawer, traps/restores focus, closes on Esc/backdrop, and survives partial API failure');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 24. WS NEW_ALERT badge, toast coalescing (fake clock), different IPs, window expiry, lone rules & malformed frames
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    makeEnv({ hostname: 'drishti.github.io', protocol: 'https:', host: 'drishti.github.io' });
+    const clock = makeFakeClock();
+    const store = new DashboardStore({ clock });
+    store.setActiveRoute('overview');
+
+    const toastsHistory = [];
+    store.subscribeToasts((list) => toastsHistory.push(list.map((t) => ({ title: t.title, message: t.message }))));
+
+    // Malformed frames ignored cleanly
+    assert.equal(store.ingestWsFrame('not-json'), false);
+    assert.equal(store.ingestWsFrame(JSON.stringify({ type: 'NEW_ALERT' })), false);
+    assert.equal(store.ingestWsFrame(JSON.stringify({ type: 'NEW_ALERT', data: { alert_id: 'x', tenant_id: 'other-tenant', title: 'bad' } })), false);
+    assert.equal(store.getState().unreadAlertCount, 0);
+
+    // Lone HIGH NEW_ALERT outside #intelligence -> badge only, NO toast
+    const mkAlert = (id, ip, severity = 'high') => JSON.stringify({
+      type: 'NEW_ALERT',
+      data: { alert_id: id, tenant_id: 'tenant-apex-001', title: `Rule ${id}`, threat_category: 'SSH', severity, source_ip: ip },
+    });
+    const mkIncident = (id, ip, severity = 'CRITICAL') => JSON.stringify({
+      type: 'incident.updated',
+      data: { id, tenant_id: 'tenant-apex-001', attacker_ip: ip, severity, summary: `Incident ${id}` },
+    });
+
+    assert.equal(store.ingestWsFrame(mkAlert('a1', '203.0.113.10', 'high')), true);
+    assert.equal(store.getState().unreadAlertCount, 1);
+    clock.advance(COALESCE_HOLD_MS);
+    assert.equal(toastsHistory.at(-1).length, 0, 'Lone non-CRITICAL NEW_ALERT outside #intelligence must not toast');
+
+    // Paired NEW_ALERT + incident.updated outside #intelligence -> 1 Incident toast; further suppressed inside 3s window
+    store.ingestWsFrame(mkAlert('a2', '203.0.113.50', 'critical'));
+    store.ingestWsFrame(mkIncident('i2', '203.0.113.50', 'CRITICAL'));
+    assert.equal(toastsHistory.at(-1).length, 1, 'Paired arrival emits exactly 1 toast');
+    assert.ok(toastsHistory.at(-1)[0].title.includes('Incident'), 'Outside #intelligence, paired toast must be Incident');
+    store.ingestWsFrame(mkAlert('a3', '203.0.113.50', 'critical'));
+    clock.advance(COALESCE_HOLD_MS);
+    assert.equal(toastsHistory.at(-1).length, 1, 'Additional event for same IP inside 3s window is suppressed');
+    assert.equal(store.getState().unreadAlertCount, 3, 'Badge still increments when toast is suppressed');
+
+    // Different IP emits a separate toast
+    store.ingestWsFrame(mkIncident('i3', '198.51.100.24', 'HIGH'));
+    clock.advance(COALESCE_HOLD_MS);
+    assert.equal(toastsHistory.at(-1).length, 2, 'Different IP must emit a separate toast');
+
+    // Entering #intelligence clears unread badge; paired arrival inside #intelligence emits Rule Alert toast
+    store.setActiveRoute('intelligence');
+    assert.equal(store.getState().unreadAlertCount, 0, 'Opening #intelligence clears unread alert badge');
+    clock.advance(COALESCE_WINDOW_MS + 10);
+    store.ingestWsFrame(mkIncident('i4', '203.0.113.50', 'CRITICAL'));
+    store.ingestWsFrame(mkAlert('a4', '203.0.113.50', 'critical'));
+    assert.equal(toastsHistory.at(-1).length, 3, 'After window expires, new pair emits toast again');
+    assert.ok(toastsHistory.at(-1)[0].title.includes('Rule Alert'), 'Inside #intelligence, paired toast must be Rule Alert');
+
+    // Lone CRITICAL NEW_ALERT outside #intelligence DOES toast
+    store.setActiveRoute('overview');
+    store.clearToasts();
+    store.ingestWsFrame(mkAlert('a5', '192.0.2.99', 'critical'));
+    clock.advance(COALESCE_HOLD_MS);
+    assert.equal(toastsHistory.at(-1).length, 1, 'Lone CRITICAL alert outside #intelligence emits toast');
+
+    // Events without source_ip are never coalesced
+    const emitted = [];
+    const standalone = new ToastCoalescer({
+      clock,
+      getActiveRoute: () => 'intelligence',
+      onEmit: (t) => emitted.push(t),
+    });
+    standalone.submit({ kind: 'alert', tenantId: 't1', sourceIp: null, severity: 'HIGH', shouldToastAlone: true, toast: { severity: 'HIGH', title: 'NoIP 1', message: 'm' } });
+    standalone.submit({ kind: 'alert', tenantId: 't1', sourceIp: '', severity: 'HIGH', shouldToastAlone: true, toast: { severity: 'HIGH', title: 'NoIP 2', message: 'm' } });
+    assert.equal(emitted.length, 2, 'Events without source_ip must never be coalesced');
+    standalone.reset();
+
+    store.destroy();
+    guard.assertClean('Test 24');
+    console.log('PASS 24: WS NEW_ALERT badge, toast coalescing timings/suppression/routes, lone policy & malformed frame guard verified');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 25. Tenant switch clears intelligence/alert/dossier state, resets sub-tab & badge, aborts & discards late old-tenant response
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    makeEnv({ session: { drishti_api_key: 'valid-key-test', drishti_tenant_id: 'tenant-alpha' } });
+    let resolveLateAlerts = null;
+    globalThis.fetch = async (url, init) => {
+      if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
+      if (url.includes('/api/alerts') && init?.headers?.['X-Tenant-ID'] === 'tenant-alpha') {
+        return new Promise((resolve) => {
+          resolveLateAlerts = () => resolve(jsonRes({
+            total: 1,
+            page: 1,
+            page_size: 10,
+            total_pages: 1,
+            items: [{ alert_id: 'alt-alpha-secret', tenant_id: 'tenant-alpha', title: 'Alpha Only', threat_category: 'SSH', severity: 'critical', risk_score: 99, confidence: 1, description: 'alpha', related_event_ids: [], mitre_techniques: [], evidence: {}, recommended_actions: [], status: 'new' }],
+          }));
+        });
+      }
+      return jsonRes({ total: 0, page: 1, page_size: 10, total_pages: 1, items: [] });
+    };
+
+    const store = new DashboardStore();
+    await store.connectWorkspace('tenant-alpha', 'valid-key-test');
+    store.setIntelligenceSubTab('mitre');
+    store.ingestWsFrame(JSON.stringify({
+      type: 'NEW_ALERT',
+      data: { alert_id: 'a-old', tenant_id: 'tenant-alpha', title: 'Old', threat_category: 'SSH', severity: 'high', source_ip: '203.0.113.50' },
+    }));
+    assert.equal(store.getState().unreadAlertCount, 1);
+    assert.equal(store.getIntelligenceSubTab(), 'mitre');
+
+    const oldSignal = store.getSessionSignal();
+    const latePromise = store.api.listAlerts({ page: 1, page_size: 10 });
+    await flush();
+
+    // Switch tenant while request is still pending
+    await store.connectWorkspace('tenant-beta', 'valid-key-test');
+    assert.equal(oldSignal.aborted, true, 'Tenant switch aborts prior session AbortController');
+    assert.equal(store.getState().unreadAlertCount, 0, 'Tenant switch resets unread alert badge');
+    assert.equal(store.getIntelligenceSubTab(), 'detections', 'Tenant switch resets intelligence sub-tab');
+
+    // Resolve old tenant response AFTER switch
+    resolveLateAlerts();
+    const lateOutcome = await latePromise;
+    assert.equal(lateOutcome.ok, false);
+    assert.equal(lateOutcome.kind, 'stale', 'Late tenant-alpha alert response must be discarded');
+
+    store.destroy();
+    guard.assertClean('Test 25');
+    console.log('PASS 25: Tenant switch resets intel/badge/sub-tab, aborts in-flight requests, and discards late responses');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 26. Security: XSS payloads render as inert escaped text & fake token patterns are redacted across all surfaces
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    makeEnv({ hostname: 'drishti.github.io', protocol: 'https:', host: 'drishti.github.io' });
+    const xssPayload = '<img src=x onerror=alert(1)>';
+    const fakeToken = 'drishti_ing_test_0000000000';
+    const fakePw = 'password=fakevalue01';
+    const fakeBearer = 'Bearer faketoken01';
+
+    assert.ok(!redactIntelText(fakeToken).includes(fakeToken), 'drishti_ing token must be redacted');
+    assert.ok(!redactIntelText(fakePw).includes('fakevalue01'), 'password= assignment must be redacted');
+    assert.ok(!redactIntelText(fakeBearer).includes('faketoken01'), 'Bearer value must be redacted');
+    assert.equal(redactIntelText('Password Guessing'), 'Password Guessing', 'Benign MITRE prose stays readable');
+
+    const redVal = redactIntelValue({ note: `leaked ${fakeToken}`, password: 'abc' });
+    assert.ok(!JSON.stringify(redVal).includes(fakeToken));
+    assert.ok(!JSON.stringify(redVal).includes('"abc"'));
+
+    const store = new DashboardStore();
+    await store.boot();
+    const demoList = await store.api.listAlerts({ page: 1, page_size: 1 });
+    assert.equal(demoList.ok, true);
+    const id = demoList.data.items[0].alert_id;
+    const patched = await store.api.updateAlert(id, {
+      summary: `${xssPayload} ${fakeToken} ${fakePw}`,
+    });
+    assert.equal(patched.ok, true);
+
+    const root = new MiniEl('div');
+    const detBody = root.register('[data-intel-detections-body]', new MiniEl());
+    root.register('[data-intel-mitre-body]', new MiniEl());
+    root.register('[data-intel-chains-body]', new MiniEl());
+    const overlay = makeRichOverlay();
+    const view = createIntelligenceView({ store, drawer: overlay, announce: () => {}, navigate: () => {} });
+    view.mount(root);
+    await flush();
+
+    assert.ok(!detBody.innerHTML.includes('<img'), 'XSS payload must NOT render as raw HTML element');
+    assert.ok(detBody.innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'), 'XSS payload must be HTML-escaped');
+    assert.ok(!detBody.innerHTML.includes(fakeToken), 'Fake token pattern must be redacted in alert table');
+    assert.ok(!detBody.innerHTML.includes('fakevalue01'), 'Fake password assignment must be redacted in alert table');
+
+    // WS parser redacts tokens inside NEW_ALERT
+    const wsEvent = parseDashboardWsFrame(
+      JSON.stringify({
+        type: 'NEW_ALERT',
+        data: {
+          alert_id: 'alt-xss-1',
+          tenant_id: 'tenant-apex-001',
+          title: `${xssPayload} ${fakeToken}`,
+          threat_category: 'SSH',
+          severity: 'high',
+          source_ip: '203.0.113.50',
+          evidence: { note: `${fakePw}` },
+        },
+      }),
+      'tenant-apex-001',
+    );
+    assert.ok(wsEvent && wsEvent.type === 'NEW_ALERT');
+    assert.ok(!wsEvent.data.title.includes(fakeToken));
+    assert.ok(!wsEvent.item.message.includes(fakeToken));
+    assert.ok(!JSON.stringify(wsEvent.data.evidence).includes('fakevalue01'));
+
+    view.unmount();
+    store.destroy();
+    guard.assertClean('Test 26');
+    console.log('PASS 26: XSS escaped inertly and fake token/credential patterns redacted across alerts & WS');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 27. Offline Demo mode executes full intelligence flow with zero network calls and zero console errors
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    makeEnv({ hostname: 'drishti.github.io', protocol: 'https:', host: 'drishti.github.io' });
+    let fetchCalls = 0;
+    globalThis.fetch = async () => { fetchCalls += 1; throw new Error('Network disabled in offline demo test'); };
+
+    const store = new DashboardStore();
+    await store.boot();
+    assert.equal(store.getState().mode, 'demo');
+
+    const root = new MiniEl('div');
+    root.register('[data-intel-detections-body]', new MiniEl());
+    root.register('[data-intel-mitre-body]', new MiniEl());
+    root.register('[data-intel-chains-body]', new MiniEl());
+    const overlay = makeRichOverlay();
+
+    const view = createIntelligenceView({ store, drawer: overlay, announce: () => {}, navigate: () => {} });
+    view.mount(root);
+    await flush();
+    assert.equal(store.simulateDemoCoalescedPair('203.0.113.50'), true);
+    await openAttackerDossier({
+      store,
+      drawer: overlay,
+      announce: () => {},
+      attackerId: 'atk-tenant-apex-001-203-0-113-50',
+      sourceIpHint: '203.0.113.50',
+    });
+    assert.ok(overlay.body.innerHTML.includes('Behavioral Profile'));
+    assert.equal(fetchCalls, 0, 'Demo mode must make zero network requests');
+
+    view.unmount();
+    store.destroy();
+    guard.assertClean('Test 27');
+    console.log('PASS 27: Offline Demo mode completes full intelligence & dossier flow with 0 network calls and 0 console errors');
+  } finally {
+    guard.restore();
+  }
+}

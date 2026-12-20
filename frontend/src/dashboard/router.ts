@@ -3,10 +3,11 @@
  * Unknown hashes deterministically fall back to #overview.
  */
 
-export type RouteId = 'overview' | 'breadcrumbs' | 'rl' | 'containment' | 'assets';
+export type RouteId = 'overview' | 'intelligence' | 'breadcrumbs' | 'rl' | 'containment' | 'assets';
 
 export const VALID_ROUTES: readonly RouteId[] = [
   'overview',
+  'intelligence',
   'breadcrumbs',
   'rl',
   'containment',

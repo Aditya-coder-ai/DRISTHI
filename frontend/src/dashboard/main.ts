@@ -15,6 +15,7 @@ import { badge, createOverlayController } from './ui';
 import { createAssetsView } from './views/assets';
 import { createBreadcrumbsView } from './views/breadcrumbs';
 import { createContainmentView } from './views/containment';
+import { createIntelligenceView } from './views/intelligence';
 import { createOverviewView } from './views/overview';
 import { createRLView } from './views/rl';
 
@@ -26,6 +27,7 @@ function initDashboard() {
   const tenantLabel = qs<HTMLElement>('[data-tenant-label]');
   const demoBanner = qs<HTMLElement>('[data-demo-banner]');
   const openCountEl = qs<HTMLElement>('[data-open-critical-count]');
+  const intelUnreadEl = qs<HTMLElement>('[data-intel-unread-count]');
   const toastStack = qs<HTMLElement>('[data-soc-toasts]');
   const rail = qs<HTMLElement>('[data-soc-rail]');
   const railBackdrop = qs<HTMLElement>('[data-soc-rail-backdrop]');
@@ -41,6 +43,7 @@ function initDashboard() {
 
   const store = new DashboardStore();
   let pendingDeployFocus = false;
+  let lastUnreadCount = 0;
 
   const announce = (msg: string) => {
     if (!announcer) return;
@@ -93,6 +96,13 @@ function initDashboard() {
     viewRoot,
     {
       overview: () => createOverviewView({ store, drawer, announce }),
+      intelligence: () =>
+        createIntelligenceView({
+          store,
+          drawer,
+          announce,
+          navigate: (route) => router.navigate(route),
+        }),
       breadcrumbs: () => createBreadcrumbsView({ store, modal, announce }),
       rl: () => createRLView({ store, announce }),
       containment: () =>
@@ -109,6 +119,7 @@ function initDashboard() {
       assets: () => createAssetsView({ store, modal, announce }),
     },
     (route: RouteId) => {
+      store.setActiveRoute(route);
       document.querySelectorAll<HTMLAnchorElement>('[data-route-link]').forEach((a) => {
         if (a.dataset.routeLink === route) a.setAttribute('aria-current', 'page');
         else a.removeAttribute('aria-current');
@@ -229,6 +240,18 @@ function initDashboard() {
     if (openCountEl) {
       openCountEl.textContent = String(state.openCriticalCount);
       openCountEl.classList.toggle('is-zero', state.openCriticalCount === 0);
+    }
+    if (intelUnreadEl) {
+      intelUnreadEl.textContent = String(state.unreadAlertCount);
+      intelUnreadEl.classList.toggle('is-zero', state.unreadAlertCount === 0);
+      intelUnreadEl.setAttribute(
+        'aria-label',
+        `${state.unreadAlertCount} unread rule alert${state.unreadAlertCount === 1 ? '' : 's'}`,
+      );
+      if (state.unreadAlertCount > lastUnreadCount) {
+        announce(`${state.unreadAlertCount} unread rule alert${state.unreadAlertCount === 1 ? '' : 's'} in Threat Intel.`);
+      }
+      lastUnreadCount = state.unreadAlertCount;
     }
   });
 

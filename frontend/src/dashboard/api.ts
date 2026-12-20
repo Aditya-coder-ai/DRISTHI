@@ -17,13 +17,18 @@ import {
   buildDemoBundle,
   buildDemoSnippets,
   buildLureArtifactPreview,
+  computeDemoThreatOverview,
   mintDemoFeedToken,
   mintDemoHoneytoken,
   mintDemoIngestToken,
   renderDemoBlocklist,
 } from './demoData';
 import type {
+  AlertListParams,
+  AlertUpdatePatch,
   ApiOutcome,
+  AttackerNarrative,
+  AttackerTimeline,
   BlocklistFeedPayload,
   BlocklistFormat,
   BlocklistRule,
@@ -33,6 +38,7 @@ import type {
   BreadcrumbGraph,
   BuiltinPersona,
   ContainmentSnippets,
+  CorrelatedSequencesResponse,
   DashboardStats,
   DecoyAssetView,
   FeedToken,
@@ -43,10 +49,14 @@ import type {
   IngestTokenMeta,
   IntegrationEndpoint,
   MintedTokenResult,
+  MitreMatrix,
+  PaginatedAlerts,
   PersonaBundleResult,
   RLDecision,
   RLPolicy,
   RLPolicyPatch,
+  SecurityAlert,
+  ThreatOverview,
   WebhookDelivery,
 } from './types';
 import { normalizeServiceLabel } from './ui';
@@ -896,5 +906,193 @@ export class DashboardApiClient {
     const res = await this.request<{ items: WebhookDelivery[] }>('/api/webhooks/deliveries?page_size=50', { signal });
     if (!res.ok) return res;
     return { ok: true, data: res.data.items || [] };
+  }
+
+  // ---- View 2: Threat Intelligence & Rule Detections (Person 3) ----
+
+  async listAlerts(params: AlertListParams = {}, signal?: AbortSignal): Promise<ApiOutcome<PaginatedAlerts>> {
+    const page = Math.max(1, Math.floor(params.page ?? 1));
+    const pageSize = Math.min(200, Math.max(1, Math.floor(params.page_size ?? 10)));
+
+    if (this.ctx.getMode() === 'demo') {
+      const ipQuery = (params.source_ip || '').trim().toLowerCase();
+      const filtered = this.ctx.getDemoState().alerts.filter((a) => {
+        if (params.severity && params.severity !== 'ALL' && a.severity.toLowerCase() !== params.severity.toLowerCase()) return false;
+        if (params.threat_category && params.threat_category !== 'ALL' && a.threat_category !== params.threat_category) return false;
+        if (params.status && params.status !== 'ALL' && a.status.toLowerCase() !== params.status.toLowerCase()) return false;
+        if (params.asset_id && a.asset_id !== params.asset_id) return false;
+        if (params.attacker_id && a.attacker_id !== params.attacker_id) return false;
+        if (ipQuery && !(a.source_ip || '').toLowerCase().includes(ipQuery)) return false;
+        return true;
+      });
+      const total = filtered.length;
+      const totalPages = total > 0 ? Math.ceil(total / pageSize) : 1;
+      const start = (page - 1) * pageSize;
+      const items = filtered.slice(start, start + pageSize).map((a) => ({
+        ...a,
+        related_event_ids: [...a.related_event_ids],
+        mitre_techniques: a.mitre_techniques.map((m) => ({ ...m })),
+        recommended_actions: [...a.recommended_actions],
+        evidence: { ...a.evidence },
+      }));
+      return {
+        ok: true,
+        data: { total, page, page_size: pageSize, total_pages: totalPages, limit: pageSize, items },
+      };
+    }
+
+    const qs = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    });
+    if (params.severity && params.severity !== 'ALL') qs.set('severity', params.severity.toLowerCase());
+    if (params.threat_category && params.threat_category !== 'ALL') qs.set('threat_category', params.threat_category);
+    if (params.status && params.status !== 'ALL') qs.set('status', params.status.toLowerCase());
+    if (params.source_ip && params.source_ip.trim()) qs.set('source_ip', params.source_ip.trim());
+    if (params.asset_id && params.asset_id.trim()) qs.set('asset_id', params.asset_id.trim());
+    if (params.attacker_id && params.attacker_id.trim()) qs.set('attacker_id', params.attacker_id.trim());
+
+    return this.request<PaginatedAlerts>(`/api/alerts?${qs.toString()}`, {
+      signal,
+      skipAuthDrop: true,
+    });
+  }
+
+  async getAlert(alertId: string, signal?: AbortSignal): Promise<ApiOutcome<SecurityAlert>> {
+    if (this.ctx.getMode() === 'demo') {
+      const found = this.ctx.getDemoState().alerts.find((a) => a.alert_id === alertId);
+      if (!found) {
+        return { ok: false, status: 404, kind: 'not_found', message: `Security alert '${alertId}' not found.` };
+      }
+      return {
+        ok: true,
+        data: {
+          ...found,
+          related_event_ids: [...found.related_event_ids],
+          mitre_techniques: found.mitre_techniques.map((m) => ({ ...m })),
+          recommended_actions: [...found.recommended_actions],
+          evidence: { ...found.evidence },
+        },
+      };
+    }
+    return this.request<SecurityAlert>(`/api/alerts/${encodeURIComponent(alertId)}`, {
+      signal,
+      skipAuthDrop: true,
+    });
+  }
+
+  async updateAlert(
+    alertId: string,
+    patch: AlertUpdatePatch,
+    signal?: AbortSignal,
+  ): Promise<ApiOutcome<SecurityAlert>> {
+    if (this.ctx.getMode() === 'demo') {
+      const found = this.ctx.getDemoState().alerts.find((a) => a.alert_id === alertId);
+      if (!found) {
+        return { ok: false, status: 404, kind: 'not_found', message: `Security alert '${alertId}' not found.` };
+      }
+      if (patch.status !== undefined) found.status = patch.status;
+      if (patch.summary !== undefined) found.summary = patch.summary;
+      if (patch.recommended_actions !== undefined) found.recommended_actions = [...patch.recommended_actions];
+      found.updated_at = new Date().toISOString();
+      return {
+        ok: true,
+        data: {
+          ...found,
+          related_event_ids: [...found.related_event_ids],
+          mitre_techniques: found.mitre_techniques.map((m) => ({ ...m })),
+          recommended_actions: [...found.recommended_actions],
+          evidence: { ...found.evidence },
+        },
+      };
+    }
+    return this.request<SecurityAlert>(`/api/alerts/${encodeURIComponent(alertId)}`, {
+      method: 'PATCH',
+      body: patch,
+      signal,
+      skipAuthDrop: true,
+    });
+  }
+
+  async getIntelligenceOverview(signal?: AbortSignal): Promise<ApiOutcome<ThreatOverview>> {
+    if (this.ctx.getMode() === 'demo') {
+      return { ok: true, data: computeDemoThreatOverview(this.ctx.getDemoState()) };
+    }
+    return this.request<ThreatOverview>('/api/intelligence/overview', {
+      signal,
+      skipAuthDrop: true,
+    });
+  }
+
+  async getMitreMatrix(signal?: AbortSignal): Promise<ApiOutcome<MitreMatrix>> {
+    if (this.ctx.getMode() === 'demo') {
+      const m = this.ctx.getDemoState().mitreMatrix;
+      const tactics: MitreMatrix['tactics'] = {};
+      for (const [k, list] of Object.entries(m.tactics)) {
+        tactics[k] = list.map((item) => ({ ...item }));
+      }
+      return { ok: true, data: { tactics, total_techniques_detected: m.total_techniques_detected } };
+    }
+    return this.request<MitreMatrix>('/api/intelligence/mitre-matrix', {
+      signal,
+      skipAuthDrop: true,
+    });
+  }
+
+  async getCorrelationSequences(signal?: AbortSignal): Promise<ApiOutcome<CorrelatedSequencesResponse>> {
+    if (this.ctx.getMode() === 'demo') {
+      const seqs = this.ctx.getDemoState().correlationSequences.map((s) => ({
+        ...s,
+        stages: [...s.stages],
+        assets_involved: [...s.assets_involved],
+      }));
+      return { ok: true, data: { total_sequences: seqs.length, sequences: seqs } };
+    }
+    return this.request<CorrelatedSequencesResponse>('/api/intelligence/correlation/sequences', {
+      signal,
+      skipAuthDrop: true,
+    });
+  }
+
+  async getAttackerNarrative(attackerId: string, signal?: AbortSignal): Promise<ApiOutcome<AttackerNarrative>> {
+    if (this.ctx.getMode() === 'demo') {
+      const found = this.ctx.getDemoState().attackerNarratives[attackerId];
+      if (!found) {
+        return { ok: false, status: 404, kind: 'not_found', message: `No profile recorded for ${attackerId}.` };
+      }
+      return {
+        ok: true,
+        data: {
+          ...found,
+          stages_observed: [...found.stages_observed],
+          targeted_assets: [...found.targeted_assets],
+          recommendations: [...found.recommendations],
+        },
+      };
+    }
+    return this.request<AttackerNarrative>(
+      `/api/intelligence/attackers/${encodeURIComponent(attackerId)}/narrative`,
+      { signal, skipAuthDrop: true },
+    );
+  }
+
+  async getAttackerTimeline(attackerId: string, signal?: AbortSignal): Promise<ApiOutcome<AttackerTimeline>> {
+    if (this.ctx.getMode() === 'demo') {
+      const found = this.ctx.getDemoState().attackerTimelines[attackerId];
+      if (!found) {
+        return { ok: false, status: 404, kind: 'not_found', message: `No timeline recorded for ${attackerId}.` };
+      }
+      return {
+        ok: true,
+        data: {
+          ...found,
+          milestones: found.milestones.map((m) => ({ ...m })),
+        },
+      };
+    }
+    return this.request<AttackerTimeline>(
+      `/api/intelligence/attackers/${encodeURIComponent(attackerId)}/timeline`,
+      { signal, skipAuthDrop: true },
+    );
   }
 }

@@ -6,6 +6,8 @@
 
 import { redactPayload, sanitizeText } from '../../lib/bridgeCore';
 import { escHtml } from '../../utils/dom';
+import { openAttackerDossier } from '../attackerDossier';
+import { redactIntelText } from '../redaction';
 import type { ViewHandle } from '../router';
 import type { DashboardStore } from '../store';
 import type {
@@ -13,6 +15,7 @@ import type {
   Incident,
   IncidentStatus,
   LiveTelemetryItem,
+  ThreatOverview,
 } from '../types';
 import {
   badge,
@@ -54,6 +57,9 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
   let searchQuery = '';
 
   let stats: DashboardStats | null = null;
+  let intelOverview: ThreatOverview | null = null;
+  let intelLoading = true;
+  let intelError: { text: string; retryable: boolean } | null = null;
   let allIncidents: Incident[] = [];
   let filteredIncidents: Incident[] = [];
   let triggeredPivots = 0;
@@ -64,6 +70,95 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
   let streamPaused = false;
   let streamItems: LiveTelemetryItem[] = [];
   let streamBuffer: LiveTelemetryItem[] = [];
+
+  const renderIntelStrip = () => {
+    const el = root?.querySelector<HTMLElement>('[data-ov-intel-strip]');
+    if (!el) return;
+    if (intelLoading) {
+      el.innerHTML = skeleton(2);
+      return;
+    }
+    if (intelError) {
+      el.innerHTML = `
+        <div class="soc-card-head">
+          <span class="soc-kpi-label">Intelligence telemetry</span>
+          <a class="soc-inline-link" href="#intelligence">Open Threat Intel &rarr;</a>
+        </div>
+        ${
+          intelError.retryable
+            ? errorState(intelError.text, 'data-ov-intel-retry')
+            : `<div class="soc-error" role="alert"><p>${escHtml(intelError.text)}</p></div>`
+        }
+      `;
+      el.querySelector('[data-ov-intel-retry]')?.addEventListener('click', () => void loadIntelOverview());
+      return;
+    }
+    if (!intelOverview) {
+      el.innerHTML = `
+        <div class="soc-card-head">
+          <span class="soc-kpi-label">Intelligence telemetry</span>
+          <a class="soc-inline-link" href="#intelligence">Open Threat Intel &rarr;</a>
+        </div>
+        ${emptyState('No threat intelligence overview available yet.')}
+      `;
+      return;
+    }
+    const avgRisk = Number.isFinite(intelOverview.average_risk_score)
+      ? intelOverview.average_risk_score.toFixed(1)
+      : '0.0';
+    el.innerHTML = `
+      <div class="soc-card-head">
+        <div class="soc-inline-actions">
+          <span class="soc-fig">INTELLIGENCE TELEMETRY</span>
+          <span class="soc-time">Separate from incident queue counts</span>
+        </div>
+        <a class="soc-inline-link" href="#intelligence">Open Threat Intel &rarr;</a>
+      </div>
+      <div class="soc-intel-kpis">
+        <div class="soc-intel-kpi">
+          <span class="soc-kpi-label">Active Threats (Alerts)</span>
+          <strong class="soc-intel-val mono">${intelOverview.active_threats}</strong>
+          <span class="soc-time">${intelOverview.total_alerts} total rule alerts</span>
+        </div>
+        <div class="soc-intel-kpi">
+          <span class="soc-kpi-label">MITRE Techniques Observed</span>
+          <strong class="soc-intel-val mono">${intelOverview.top_techniques.length}</strong>
+          <span class="soc-time">${Object.keys(intelOverview.kill_chain_breakdown).length} active stages</span>
+        </div>
+        <div class="soc-intel-kpi">
+          <span class="soc-kpi-label">Avg Alert Risk Score</span>
+          <strong class="soc-intel-val mono">${avgRisk}<span class="soc-dossier-denom">/100</span></strong>
+          <span class="soc-time">${intelOverview.active_attackers} active attacker${intelOverview.active_attackers === 1 ? '' : 's'}</span>
+        </div>
+      </div>
+    `;
+  };
+
+  const loadIntelOverview = async () => {
+    const sig = abortCtrl?.signal;
+    intelLoading = true;
+    intelError = null;
+    renderIntelStrip();
+
+    const res = await deps.store.api.getIntelligenceOverview(sig);
+    if (sig?.aborted) return;
+    if (!res.ok) {
+      if (res.kind === 'aborted' || res.kind === 'stale') return;
+      intelLoading = false;
+      const text =
+        res.status === 401
+          ? 'Check workspace API key (401 Unauthorized).'
+          : res.status === 403
+            ? 'API key lacks access to intelligence telemetry (403 Forbidden).'
+            : res.message || 'Unable to load intelligence telemetry.';
+      intelError = { text, retryable: res.status !== 403 };
+      renderIntelStrip();
+      return;
+    }
+    intelLoading = false;
+    intelOverview = res.data;
+    renderIntelStrip();
+  };
 
   const renderKpis = () => {
     const el = root?.querySelector<HTMLElement>('[data-ov-kpis]');
@@ -279,13 +374,16 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
 
   const openIncidentDrawer = async (id: string) => {
     const seed = allIncidents.find((i) => i.id === id);
+    const drawerAbort = new AbortController();
     deps.drawer.open({
       kicker: `Incident ${id}`,
       title: seed ? `${seed.attacker_ip} (${seed.severity})` : id,
       bodyHtml: skeleton(3),
+      onClose: () => drawerAbort.abort(),
     });
 
-    const res = await deps.store.api.getIncidentDetail(id, abortCtrl?.signal);
+    const res = await deps.store.api.getIncidentDetail(id, drawerAbort.signal);
+    if (drawerAbort.signal.aborted || !deps.drawer.isOpen()) return;
     if (!res.ok) {
       if (res.kind === 'aborted' || res.kind === 'stale') return;
       deps.drawer.getBody().innerHTML = errorState(res.message, 'data-drawer-retry');
@@ -305,7 +403,7 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
         <span class="soc-chip mono">Risk ${inc.risk_score}/100</span>
         <span class="soc-chip mono">${inc.event_count} events</span>
       </div>
-      <p>${escHtml(inc.summary)}</p>
+      <p>${escHtml(redactIntelText(inc.summary, 'Incident summary unavailable.', 512))}</p>
       <div class="soc-card soc-card-soft">
         <div class="soc-card-head">
           <h3 class="soc-card-title">Response Actions</h3>
@@ -322,6 +420,10 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
           <div class="soc-field">
             <button class="pill solid small" type="button" data-drawer-push-edl>Push IP to EDL Blocklist</button>
           </div>
+        </div>
+        <div class="soc-inline-actions">
+          <button class="soc-btn-sm is-primary" type="button" data-drawer-dossier disabled>Resolving Attacker Dossier…</button>
+          <span class="soc-time" data-drawer-dossier-note aria-live="polite"></span>
         </div>
         <p class="soc-result-meta" aria-live="polite" data-drawer-feedback></p>
       </div>
@@ -424,6 +526,51 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
       if (feedbackEl) feedbackEl.textContent = `Added ${inc.attacker_ip} to EDL blocklist rules.`;
       deps.announce(`Added ${inc.attacker_ip} to EDL blocklist.`);
     });
+
+    // Identity resolution fallback chain:
+    // 1. incident.attacker_id if present on payload
+    // 2. listAlerts({ source_ip, page_size: 1 }) -> first match's attacker_id
+    // 3. Disabled button with explanatory text (never throw)
+    const dossierBtn = body.querySelector<HTMLButtonElement>('[data-drawer-dossier]');
+    const dossierNote = body.querySelector<HTMLElement>('[data-drawer-dossier-note]');
+    const wireDossierButton = (attackerId: string) => {
+      if (!dossierBtn) return;
+      dossierBtn.disabled = false;
+      dossierBtn.textContent = 'View Attacker Dossier';
+      if (dossierNote) dossierNote.textContent = '';
+      dossierBtn.addEventListener('click', () => {
+        void openAttackerDossier({
+          store: deps.store,
+          drawer: deps.drawer,
+          announce: deps.announce,
+          attackerId,
+          sourceIpHint: inc.attacker_ip,
+        });
+      });
+    };
+
+    if (inc.attacker_id && inc.attacker_id.trim()) {
+      wireDossierButton(inc.attacker_id.trim());
+    } else if (inc.attacker_ip && inc.attacker_ip !== '—') {
+      const lookupRes = await deps.store.api.listAlerts(
+        { source_ip: inc.attacker_ip, page_size: 1 },
+        drawerAbort.signal,
+      );
+      if (drawerAbort.signal.aborted || !deps.drawer.isOpen()) return;
+      const resolvedId = lookupRes.ok ? lookupRes.data.items[0]?.attacker_id?.trim() || '' : '';
+      if (resolvedId) {
+        wireDossierButton(resolvedId);
+      } else if (dossierBtn) {
+        dossierBtn.disabled = true;
+        dossierBtn.textContent = 'View Attacker Dossier';
+        dossierBtn.title = 'No attacker profile yet for this IP.';
+        if (dossierNote) dossierNote.textContent = 'No attacker profile yet for this IP.';
+      }
+    } else if (dossierBtn) {
+      dossierBtn.disabled = true;
+      dossierBtn.textContent = 'View Attacker Dossier';
+      if (dossierNote) dossierNote.textContent = 'No attacker IP available to resolve profile.';
+    }
   };
 
   const applyFilters = async () => {
@@ -486,6 +633,7 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
     renderTelemetryBars();
     renderFeed();
     renderStream();
+    void loadIntelOverview();
   };
 
   return {
@@ -504,6 +652,7 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
           '<button class="soc-btn-sm" type="button" data-ov-refresh>Refresh</button>',
         )}
         <section class="soc-kpi-grid" aria-label="Key SOC metrics" data-ov-kpis></section>
+        <section class="soc-card soc-intel-strip" aria-label="Intelligence telemetry summary" data-ov-intel-strip></section>
         <section class="soc-telemetry-grid" aria-label="Telemetry breakdowns" data-ov-bars></section>
         <section class="soc-overview-split">
           <article class="soc-card">
@@ -609,6 +758,8 @@ export function createOverviewView(deps: OverviewDeps): ViewHandle {
         allIncidents = [];
         filteredIncidents = [];
         stats = null;
+        intelOverview = null;
+        intelError = null;
         void loadAll();
       });
 

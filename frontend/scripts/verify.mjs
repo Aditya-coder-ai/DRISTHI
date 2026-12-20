@@ -179,8 +179,16 @@ check(fs.existsSync(path.join(distDir, 'index.html')), 'dist/index.html exists')
 check(fs.existsSync(path.join(distDir, 'dashboard.html')), 'dist/dashboard.html exists');
 const assetsDir = path.join(distDir, 'assets');
 const assets = fs.existsSync(assetsDir) ? fs.readdirSync(assetsDir) : [];
-const jsFile = assets.find((f) => f.endsWith('.js') && !f.includes('dashboard'));
-const cssFile = assets.find((f) => f.endsWith('.css') && !f.includes('dashboard'));
+const jsFile =
+  assets.find((f) => /^main-.*\.js$/.test(f)) ||
+  assets.find((f) => f.endsWith('.js') && !f.includes('dashboard') && !f.startsWith('dom-'));
+const cssFile =
+  assets.find((f) => /^main-.*\.css$/.test(f)) ||
+  assets.find((f) => f.endsWith('.css') && !f.includes('dashboard'));
+const allCssBundles = assets
+  .filter((f) => f.endsWith('.css'))
+  .map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf8'))
+  .join('\n');
 check(Boolean(jsFile && cssFile), `Built JS (${jsFile}) and CSS (${cssFile}) exist`);
 
 if (jsFile && cssFile) {
@@ -190,7 +198,7 @@ if (jsFile && cssFile) {
   check(jsBundle.includes('https://www.draftly.space/preset-sites/wingspan/media'), 'Hosted media base in dist JS');
   check(jsBundle.includes('DRISHTI'), 'Brand name DRISHTI in dist JS');
   check(indexHtml.includes('DRISHTI — Multi-Tenant Deception'), 'Title matches DRISHTI brief');
-  check(!cssBundle.includes('6be3a5') && !cssBundle.includes('b3261e') && !cssBundle.includes('ff8f7e'), 'Zero off-palette neon/red hexes in built CSS');
+  check(!allCssBundles.includes('6be3a5') && !allCssBundles.includes('b3261e') && !allCssBundles.includes('ff8f7e'), 'Zero off-palette neon/red hexes in built CSS');
 
   const requiredPhrases = [
     'Threats that *surface*.',

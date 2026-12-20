@@ -10,16 +10,21 @@ import {
   setStoredSession,
 } from '../lib/bridgeCore';
 import { DashboardApiClient } from './api';
-import { createDemoState, type DemoState } from './demoData';
+import { buildDemoCoalescedFrames, createDemoState, type DemoState } from './demoData';
+import { redactIntelText } from './redaction';
+import type { RouteId } from './router';
 import { secretVault } from './secretVault';
+import { ToastCoalescer, type ToastClock } from './toastCoalescer';
 import type {
+  IncidentSeverity,
   IngestTokenMeta,
+  IntelligenceSubTab,
   LiveTelemetryItem,
   Mode,
   ToastMessage,
   WsEvent,
 } from './types';
-import { DashboardWsClient } from './wsClient';
+import { DashboardWsClient, parseDashboardWsFrame } from './wsClient';
 
 export interface SessionState {
   mode: Mode;
@@ -27,10 +32,17 @@ export interface SessionState {
   tenantId: string;
   epoch: number;
   openCriticalCount: number;
+  unreadAlertCount: number;
+  activeRoute: RouteId;
+  intelligenceSubTab: IntelligenceSubTab;
 }
 
 const MAX_TELEMETRY_HISTORY = 40;
 const MAX_TOASTS = 4;
+
+export interface DashboardStoreOptions {
+  clock?: ToastClock;
+}
 
 export class DashboardStore {
   private mode: Mode = 'demo';
@@ -38,6 +50,9 @@ export class DashboardStore {
   private tenantId: string;
   private epoch = 1;
   private openCriticalCount = 0;
+  private unreadAlertCount = 0;
+  private activeRoute: RouteId = 'overview';
+  private intelligenceSubTab: IntelligenceSubTab = 'detections';
   private demoState: DemoState;
   private sessionAbort = new AbortController();
   private sessionIngestTokens: IngestTokenMeta[] = [];
@@ -51,15 +66,21 @@ export class DashboardStore {
   private readonly tenantResetListeners = new Set<() => void>();
 
   private readonly ws: DashboardWsClient;
+  private readonly coalescer: ToastCoalescer;
   readonly api: DashboardApiClient;
 
-  constructor() {
+  constructor(options: DashboardStoreOptions = {}) {
     const meta = getStoredSessionMeta();
     this.tenantId = meta.tenantId;
     this.demoState = createDemoState(this.tenantId);
     this.telemetryHistory = [...this.demoState.telemetry];
     this.recomputeOpenCriticalFromDemo();
 
+    this.coalescer = new ToastCoalescer({
+      clock: options.clock,
+      getActiveRoute: () => this.activeRoute,
+      onEmit: (toast) => this.pushToast(toast),
+    });
     this.ws = new DashboardWsClient((ev) => this.handleWsEvent(ev));
     this.api = new DashboardApiClient({
       getMode: () => this.mode,
@@ -82,7 +103,48 @@ export class DashboardStore {
       tenantId: this.tenantId,
       epoch: this.epoch,
       openCriticalCount: this.openCriticalCount,
+      unreadAlertCount: this.unreadAlertCount,
+      activeRoute: this.activeRoute,
+      intelligenceSubTab: this.intelligenceSubTab,
     };
+  }
+
+  setActiveRoute(route: RouteId): void {
+    const changedRoute = this.activeRoute !== route;
+    this.activeRoute = route;
+    let changedBadge = false;
+    if (route === 'intelligence' && this.unreadAlertCount > 0) {
+      this.unreadAlertCount = 0;
+      changedBadge = true;
+    }
+    if (changedRoute || changedBadge) {
+      this.emitState();
+    }
+  }
+
+  getIntelligenceSubTab(): IntelligenceSubTab {
+    return this.intelligenceSubTab;
+  }
+
+  setIntelligenceSubTab(tab: IntelligenceSubTab): void {
+    if (this.intelligenceSubTab === tab) return;
+    this.intelligenceSubTab = tab;
+    this.emitState();
+  }
+
+  ingestWsFrame(raw: string): boolean {
+    const parsed = parseDashboardWsFrame(raw, this.tenantId);
+    if (!parsed) return false;
+    this.handleWsEvent(parsed);
+    return true;
+  }
+
+  simulateDemoCoalescedPair(sourceIp = '203.0.113.50'): boolean {
+    if (this.mode !== 'demo') return false;
+    const { alertFrame, incidentFrame } = buildDemoCoalescedFrames(this.tenantId, sourceIp);
+    this.ingestWsFrame(alertFrame);
+    this.ingestWsFrame(incidentFrame);
+    return true;
   }
 
   getTelemetryHistory(): LiveTelemetryItem[] {
@@ -261,6 +323,7 @@ export class DashboardStore {
     this.epoch += 1;
     this.sessionAbort.abort();
     this.ws.close();
+    this.coalescer.reset();
     secretVault.clearAll();
     this.clearToasts();
   }
@@ -271,15 +334,18 @@ export class DashboardStore {
     this.sessionAbort.abort();
     this.sessionAbort = new AbortController();
 
-    // 2. Close WebSocket
+    // 2. Close WebSocket & reset coalescing timers
     this.ws.close();
+    this.coalescer.reset();
 
-    // 3. Clear every in-memory cache, ephemeral secrets, and notify views
+    // 3. Clear every in-memory cache, ephemeral secrets, intelligence state, and notify views
     secretVault.clearAll();
     this.tenantId = nextTenantId;
     this.sessionIngestTokens = [];
     this.telemetryHistory = [];
     this.openCriticalCount = 0;
+    this.unreadAlertCount = 0;
+    this.intelligenceSubTab = 'detections';
     this.demoState = createDemoState(nextTenantId);
     this.telemetryHistory = [...this.demoState.telemetry];
 
@@ -324,18 +390,44 @@ export class DashboardStore {
   private handleWsEvent(event: WsEvent): void {
     this.telemetryHistory = [event.item, ...this.telemetryHistory].slice(0, MAX_TELEMETRY_HISTORY);
 
-    // Toast strictly for CRITICAL/HIGH incidents and rl.action_selected
-    if (
-      (event.type === 'incident.created' || event.type === 'incident.updated') &&
-      (event.data.severity === 'CRITICAL' || event.data.severity === 'HIGH')
-    ) {
-      this.pushToast({
+    // Coalesced toast policy for Incident + NEW_ALERT frames sharing (tenant_id, source_ip)
+    if (event.type === 'incident.created' || event.type === 'incident.updated') {
+      const qualifiesAlone = event.data.severity === 'CRITICAL' || event.data.severity === 'HIGH';
+      this.coalescer.submit({
+        kind: 'incident',
+        tenantId: this.tenantId,
+        sourceIp: event.data.attacker_ip,
         severity: event.data.severity,
-        title: `${event.data.severity} Incident`,
-        message: `${event.data.attacker_ip} — ${event.data.summary}`,
-        route: 'overview',
+        shouldToastAlone: qualifiesAlone,
+        toast: {
+          severity: event.data.severity,
+          title: `${event.data.severity} Incident`,
+          message: `${event.data.attacker_ip} — ${redactIntelText(event.data.summary, 'Incident updated', 140)}`,
+          route: 'overview',
+        },
       });
-      if (this.mode === 'live') void this.refreshLiveOpenCount();
+      if (this.mode === 'live' && qualifiesAlone) void this.refreshLiveOpenCount();
+    } else if (event.type === 'NEW_ALERT') {
+      if (this.activeRoute !== 'intelligence') {
+        this.unreadAlertCount += 1;
+        this.emitState();
+      }
+      const rawSev = event.data.severity.toLowerCase();
+      const sev: IncidentSeverity =
+        rawSev === 'critical' ? 'CRITICAL' : rawSev === 'high' ? 'HIGH' : rawSev === 'medium' ? 'SUSPICIOUS' : 'NOISE';
+      this.coalescer.submit({
+        kind: 'alert',
+        tenantId: this.tenantId,
+        sourceIp: event.data.source_ip,
+        severity: sev,
+        shouldToastAlone: true,
+        toast: {
+          severity: sev,
+          title: `${sev} Rule Alert`,
+          message: `${event.data.source_ip ? `${event.data.source_ip} — ` : ''}${redactIntelText(event.data.title, 'Rule detection triggered', 120)}`,
+          route: 'intelligence',
+        },
+      });
     } else if (event.type === 'LATERAL_MOVEMENT_DETECTED') {
       const sev = event.item.severity;
       if (sev === 'CRITICAL' || sev === 'HIGH') {
