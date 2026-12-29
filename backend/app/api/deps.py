@@ -23,7 +23,22 @@ def get_current_tenant(
     x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
     tenant_id: Optional[str] = Query(None),
 ) -> str:
-    """Extracts tenant context from IngestToken/FeedToken (if present), X-Tenant-ID header, query parameter, or default tenant."""
+    """Extracts tenant context from WorkspaceAPIKey/IngestToken/FeedToken (if present), X-Tenant-ID header, query parameter, or default tenant."""
+    workspace_ctx = getattr(request.state, "workspace_api_key", None)
+    if workspace_ctx:
+        key_tenant = workspace_ctx["tenant_id"]
+        if x_tenant_id and x_tenant_id.strip() and x_tenant_id.strip() != key_tenant:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workspace API key cannot act on behalf of a different tenant",
+            )
+        if tenant_id and tenant_id.strip() and tenant_id.strip() != key_tenant:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workspace API key cannot act on behalf of a different tenant",
+            )
+        return key_tenant
+
     ingest_ctx = getattr(request.state, "ingest_token", None)
     if ingest_ctx:
         token_tenant = ingest_ctx["tenant_id"]

@@ -133,7 +133,7 @@ const forbiddenPatterns = [
   /ghp_/,
   /AKIA[0-9A-Z]{8,}/,
   /BEGIN [A-Z ]*PRIVATE KEY/,
-  /drishti_(ing|edl)_[A-Za-z0-9]{16,}/,
+  /drishti_(ing|edl|live)_[A-Za-z0-9]{16,}/,
   /ALL SYSTEMS FLYING/i,
 ];
 

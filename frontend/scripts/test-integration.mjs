@@ -180,6 +180,9 @@ const jsonRes = (body, status = 200) => ({
     env.calls.fetch.push(url);
     receivedHeaders.push(init?.headers || {});
     if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+    if (url.includes('/api/v1/auth/verify')) {
+      return jsonRes({ valid: true, tenant_id: init?.headers?.['X-Tenant-ID'] || 'tenant-apex-001', key_prefix: 'drishti_live_test' });
+    }
     return jsonRes({ total_events: 42, active_sessions: 3, recent_events: [] });
   };
   const eventsSeen = [];
@@ -191,9 +194,25 @@ const jsonRes = (body, status = 200) => ({
   assert.equal(bridge.getState().mode, 'live');
   assert.equal(receivedHeaders[1]['X-Tenant-ID'], 'tenant-apex-001');
   assert.equal(receivedHeaders[1]['X-API-Key'], 'session-demo-token');
+  assert.equal(receivedHeaders[2]['X-Tenant-ID'], 'tenant-apex-001');
+  assert.equal(receivedHeaders[2]['X-API-Key'], 'session-demo-token');
   const sock = env.createdSockets[0];
   sock.readyState = 1;
   sock.onopen();
+  assert.deepEqual(JSON.parse(sock.sent[0]), {
+    type: 'auth',
+    api_key: 'session-demo-token',
+    tenant_id: 'tenant-apex-001',
+  });
+  // Telemetry frames before auth_ok must be ignored
+  sock.onmessage({
+    data: JSON.stringify({
+      type: 'NEW_EVENT',
+      data: { event_id: 'evt-pre-auth', asset_id: 'ssh-001', event_type: 'probe', source_ip: '203.0.113.1' },
+    }),
+  });
+  assert.equal(eventsSeen.length, 0);
+  sock.onmessage({ data: JSON.stringify({ type: 'auth_ok', tenant_id: 'tenant-apex-001' }) });
   sock.onmessage({ data: 'pong' });
   sock.onmessage({
     data: JSON.stringify({
@@ -226,7 +245,7 @@ const jsonRes = (body, status = 200) => ({
 
   const retryDelays = [];
   for (let i = 0; i < 3; i++) {
-    env.createdSockets.at(-1).onclose();
+    env.createdSockets.at(-1).onclose({ code: 1006 });
     const pending = env.timers.filter((t) => t.kind === 'timeout' && t.active && [1500, 3000, 6000].includes(t.ms));
     assert.equal(pending.length, 1);
     retryDelays.push(pending[0].ms);
@@ -234,31 +253,37 @@ const jsonRes = (body, status = 200) => ({
     pending[0].fn();
   }
   assert.deepEqual(retryDelays, [1500, 3000, 6000]);
-  env.createdSockets.at(-1).onclose();
+  env.createdSockets.at(-1).onclose({ code: 1006 });
   assert.equal(bridge.getState().mode, 'demo');
   bridge.stop();
-  console.log('PASS 5 & 6: LIVE hydration, redaction, IP masking, and 3x backoff fallback');
+  console.log('PASS 5 & 6: LIVE hydration, WS first-message auth, redaction, IP masking, and 3x backoff fallback');
 }
 
-// 7. restart() transitions 401 demo -> live after sessionStorage key is added, and disconnectToDemo clears back to demo
+// 7. restart() transitions 401 demo -> live via /api/v1/auth/verify before persisting key, and disconnectToDemo clears session
 {
   const env = makeEnv();
   globalThis.fetch = async (url, init) => {
     env.calls.fetch.push(url);
     if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+    if (url.includes('/api/v1/auth/verify')) {
+      if (init?.headers?.['X-API-Key'] === 'session-valid-check') {
+        return jsonRes({ valid: true, tenant_id: init?.headers?.['X-Tenant-ID'], key_prefix: 'drishti_live_test' });
+      }
+      return jsonRes({ detail: 'unauthorized' }, 401);
+    }
     if (init?.headers?.['X-API-Key'] === 'session-valid-check') {
       return jsonRes({ total_events: 17, active_sessions: 1, recent_events: [] });
     }
     return jsonRes({ detail: 'unauthorized' }, 401);
   };
   const bridge = new LiveBridge();
-  const initialRes = await bridge.restart();
+  const initialRes = await bridge.restart({ tenantId: 'acme-lab', apiKey: 'bad-candidate' });
   assert.equal(initialRes.status, 'auth_error');
   assert.equal(initialRes.httpStatus, 401);
   assert.equal(bridge.getState().mode, 'demo');
+  assert.equal(getStoredSessionMeta().hasApiKey, false);
 
-  setStoredSession('acme-lab', 'session-valid-check');
-  const liveRes = await bridge.restart();
+  const liveRes = await bridge.restart({ tenantId: 'acme-lab', apiKey: 'session-valid-check' });
   assert.equal(liveRes.status, 'connected');
   assert.equal(liveRes.tenantId, 'acme-lab');
   assert.equal(liveRes.totalEvents, 17);
@@ -270,7 +295,7 @@ const jsonRes = (body, status = 200) => ({
   assert.equal(getStoredSessionMeta().hasApiKey, false);
   assert.equal(getStoredSessionMeta().hasTenant, false);
   bridge.stop();
-  console.log('PASS 7: restart() 401 -> live and disconnectToDemo() clears session to demo');
+  console.log('PASS 7: restart() verifies via /api/v1/auth/verify before persisting key and disconnectToDemo() clears session');
 }
 
 // 8. buildDeployCommand uses real docker-compose.yml service names
@@ -756,13 +781,18 @@ const jsonRes = (body, status = 200) => ({
   console.log('PASS 13: Deploy modal masks/clears live token, falls back on 401/error, and aborts in-flight requests on close');
 }
 
-// 14. LiveBridge.restart() rejects invalid X-API-Key directly via /api/dashboard/stats (no redundant /snippets probe)
+// 14. LiveBridge.restart() rejects invalid X-API-Key via /api/v1/auth/verify (no redundant /snippets probe)
 {
   makeEnv({ session: { drishti_api_key: 'bad-demo-key', drishti_tenant_id: 'tenant-apex-001' } });
   const calledUrls = [];
   globalThis.fetch = async (url, init) => {
     calledUrls.push(url);
     if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+    if (url.includes('/api/v1/auth/verify')) {
+      return init?.headers?.['X-API-Key'] === 'good-demo-key'
+        ? jsonRes({ valid: true, tenant_id: 'tenant-apex-001', key_prefix: 'drishti_live_good' })
+        : jsonRes({ detail: 'Invalid API key' }, 401);
+    }
     if (url.endsWith('/api/dashboard/stats')) {
       return init?.headers?.['X-API-Key'] === 'good-demo-key'
         ? jsonRes({ total_events: 5, recent_events: [] })
@@ -775,6 +805,7 @@ const jsonRes = (body, status = 200) => ({
   assert.equal(badRes.status, 'auth_error');
   assert.equal(badRes.httpStatus, 401);
   assert.equal(bridge.getState().mode, 'demo');
+  assert.equal(getStoredSessionMeta().hasApiKey, false);
   assert.ok(
     !calledUrls.some((u) => u.includes('/api/v1/threat-intel/snippets')),
     'restart() must not call redundant /api/v1/threat-intel/snippets probe',
@@ -783,13 +814,14 @@ const jsonRes = (body, status = 200) => ({
   setStoredSession('tenant-apex-001', 'good-demo-key');
   const goodRes = await bridge.restart();
   assert.equal(goodRes.status, 'connected');
+  assert.equal(goodRes.mode, undefined);
   assert.equal(bridge.getState().mode, 'live');
   assert.ok(
     !calledUrls.some((u) => u.includes('/api/v1/threat-intel/snippets')),
     'connected boot must not call /api/v1/threat-intel/snippets',
   );
   bridge.stop();
-  console.log('PASS 14: restart() rejects invalid X-API-Key via /api/dashboard/stats with no /snippets round-trip');
+  console.log('PASS 14: restart() rejects invalid X-API-Key via /api/v1/auth/verify with no /snippets round-trip');
 }
 
 // ---- Phase 4 Dashboard Unit & Integration Tests ----
@@ -890,23 +922,12 @@ const { createAssetsView } = await bundle('frontend/src/dashboard/views/assets.t
   globalThis.fetch = async (url, init) => {
     seenHeaders.push({ url, headers: init?.headers || {}, signal: init?.signal });
     if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
-    if (url.endsWith('/api/v1/rl/policy')) {
+    if (url.includes('/api/v1/auth/verify')) {
       if (init?.headers?.['X-API-Key'] === 'bad-key-test') return jsonRes({ detail: 'bad key' }, 401);
       return jsonRes({
+        valid: true,
         tenant_id: init?.headers?.['X-Tenant-ID'],
-        execution_mode: 'shadow',
-        policy_type: 'linucb_v2',
-        policy_version: 'linucb-v2',
-        max_lures_per_session: 2,
-        max_depth_increases_per_session: 2,
-        max_cross_service_baits_per_session: 1,
-        tarpit_min_ms: 300,
-        tarpit_max_ms: 800,
-        exploration_alpha: 0.35,
-        online_learning_enabled: false,
-        has_custom_model_state: false,
-        artifact_loaded: true,
-        evaluation_metrics: {},
+        key_prefix: 'drishti_live_test',
       });
     }
     if (url.includes('/api/v1/incidents')) {
@@ -930,9 +951,9 @@ const { createAssetsView } = await bundle('frontend/src/dashboard/views/assets.t
   assert.equal(okRes.status, 'connected');
   assert.equal(store.getState().mode, 'live');
   assert.equal(env.store.get('drishti_api_key'), 'valid-key-test');
-  const policyCall = seenHeaders.find((c) => c.url.endsWith('/api/v1/rl/policy') && c.headers['X-API-Key'] === 'valid-key-test');
-  assert.ok(policyCall);
-  assert.equal(policyCall.headers['X-Tenant-ID'], 'tenant-alpha');
+  const verifyCall = seenHeaders.find((c) => c.url.includes('/api/v1/auth/verify') && c.headers['X-API-Key'] === 'valid-key-test');
+  assert.ok(verifyCall);
+  assert.equal(verifyCall.headers['X-Tenant-ID'], 'tenant-alpha');
 
   // Start slow old-tenant request, push a toast, switch tenant -> abort + drop toast + discard late response
   store.pushToast({ severity: 'HIGH', title: 'Old Tenant', message: 'should drop' });
@@ -1313,7 +1334,7 @@ function makeRichOverlay() {
 
     globalThis.fetch = async (url, init) => {
       if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
-      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/auth/verify')) return jsonRes({ valid: true, tenant_id: 'tenant-apex-001', key_prefix: 'drishti_live_test' });
       if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
       if (url.includes('/api/alerts?') || url.endsWith('/api/alerts')) {
         seenAlertUrls.push(url);
@@ -1567,7 +1588,7 @@ function makeRichOverlay() {
 
     globalThis.fetch = async (url) => {
       if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
-      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/auth/verify')) return jsonRes({ valid: true, tenant_id: 'tenant-apex-001', key_prefix: 'drishti_live_test' });
       if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
       if (url.endsWith('/narrative')) return jsonRes({ detail: 'boom' }, 500);
       if (url.endsWith('/timeline')) {
@@ -1722,7 +1743,9 @@ function makeRichOverlay() {
     let resolveLateAlerts = null;
     globalThis.fetch = async (url, init) => {
       if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
-      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/auth/verify')) {
+        return jsonRes({ valid: true, tenant_id: init?.headers?.['X-Tenant-ID'], key_prefix: 'drishti_live_test' });
+      }
       if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
       if (url.includes('/api/alerts') && init?.headers?.['X-Tenant-ID'] === 'tenant-alpha') {
         return new Promise((resolve) => {
@@ -1928,7 +1951,7 @@ function makeRichOverlay() {
     let resolveStats = null;
     globalThis.fetch = async (url) => {
       if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
-      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/auth/verify')) return jsonRes({ valid: true, tenant_id: 'tenant-apex-001', key_prefix: 'drishti_live_test' });
       if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
       if (url.endsWith('/api/dashboard/stats')) {
         statsFetches += 1;
@@ -1975,7 +1998,7 @@ function makeRichOverlay() {
     globalThis.fetch = async (url) => {
       overviewUrls.push(url);
       if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
-      if (url.endsWith('/api/v1/rl/policy')) return jsonRes({ execution_mode: 'shadow' });
+      if (url.includes('/api/v1/auth/verify')) return jsonRes({ valid: true, tenant_id: 'tenant-apex-001', key_prefix: 'drishti_live_test' });
       if (url.includes('/api/v1/incidents')) return jsonRes({ items: [] });
       if (url.endsWith('/api/dashboard/stats')) return jsonRes({ total_events: 10, severity_breakdown: {}, top_targeted_services: [] });
       if (url.endsWith('/api/intelligence/overview')) {
@@ -2041,3 +2064,80 @@ function makeRichOverlay() {
     guard.restore();
   }
 }
+
+// 31. WS 4401/4403 clears sessionStorage key, prevents reconnect loops, drops to DEMO, and unreachable restart never stores key
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    // 31a. LiveBridge unreachable restart must NOT store candidate key
+    const envUnreach = makeEnv();
+    globalThis.fetch = async () => { throw new Error('ECONNREFUSED'); };
+    const bUnreach = new LiveBridge();
+    const unreachRes = await bUnreach.restart({ tenantId: 'acme-lab', apiKey: 'unverified-candidate' });
+    assert.equal(unreachRes.status, 'unreachable');
+    assert.equal(envUnreach.store.get('drishti_api_key'), undefined, 'Unverified key must not be persisted when backend is unreachable');
+    bUnreach.stop();
+
+    // 31b. LiveBridge WS 4401 and 4403 clear key, drop to DEMO, and schedule NO reconnect timer
+    for (const closeCode of [4401, 4403]) {
+      const env = makeEnv({ session: { drishti_api_key: 'live-session-key', drishti_tenant_id: 'tenant-apex-001' } });
+      globalThis.fetch = async (url, init) => {
+        if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+        if (url.includes('/api/v1/auth/verify')) {
+          return jsonRes({ valid: true, tenant_id: init?.headers?.['X-Tenant-ID'], key_prefix: 'drishti_live_test' });
+        }
+        return jsonRes({ total_events: 5, active_sessions: 1, recent_events: [] });
+      };
+      const bridge = new LiveBridge();
+      const res = await bridge.restart();
+      assert.equal(res.status, 'connected');
+      const sock = env.createdSockets[0];
+      sock.onclose({ code: closeCode });
+      assert.equal(bridge.getState().mode, 'demo', `LiveBridge must drop to DEMO on WS ${closeCode}`);
+      assert.equal(env.store.get('drishti_api_key'), undefined, `LiveBridge must clear key on WS ${closeCode}`);
+      const reconnects = env.timers.filter((t) => t.kind === 'timeout' && t.active && [1500, 3000, 6000].includes(t.ms));
+      assert.equal(reconnects.length, 0, `LiveBridge must NOT schedule reconnect on WS ${closeCode}`);
+      bridge.stop();
+    }
+
+    // 31c. DashboardStore + DashboardWsClient 4401/4403 clears key, drops to DEMO, and schedules NO reconnect timer
+    for (const closeCode of [4401, 4403]) {
+      const env = makeEnv();
+      globalThis.fetch = async (url, init) => {
+        if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+        if (url.includes('/api/v1/auth/verify')) {
+          return jsonRes({ valid: true, tenant_id: init?.headers?.['X-Tenant-ID'], key_prefix: 'drishti_live_test' });
+        }
+        return jsonRes({ items: [] });
+      };
+      const store = new DashboardStore();
+      const res = await store.connectWorkspace('tenant-apex-001', 'dash-session-key');
+      assert.equal(res.status, 'connected');
+      assert.equal(env.store.get('drishti_api_key'), 'dash-session-key');
+      const sock = env.createdSockets[0];
+      sock.readyState = 1;
+      sock.onopen();
+      assert.deepEqual(JSON.parse(sock.sent[0]), {
+        type: 'auth',
+        api_key: 'dash-session-key',
+        tenant_id: 'tenant-apex-001',
+      });
+      sock.onclose({ code: closeCode });
+      await flush();
+      assert.equal(store.getState().mode, 'demo', `DashboardStore must drop to DEMO on WS ${closeCode}`);
+      assert.equal(env.store.get('drishti_api_key'), undefined, `DashboardStore must clear key on WS ${closeCode}`);
+      const pendingReconnects = env.timers.filter(
+        (t) => t.kind === 'timeout' && t.active && t.ms >= 700 && t.ms <= 35000 && t.ms !== 7000,
+      );
+      assert.equal(pendingReconnects.length, 0, `DashboardWsClient must NOT schedule reconnect on WS ${closeCode}`);
+      assert.equal(env.createdSockets.length, 1, `DashboardWsClient must NOT open a second socket on WS ${closeCode}`);
+      store.destroy();
+    }
+
+    guard.assertClean('Test 31');
+    console.log('PASS 31: WS 4401/4403 clears key, halts reconnect loops, falls back to DEMO, and unreachable restart never stores key');
+  } finally {
+    guard.restore();
+  }
+}
+

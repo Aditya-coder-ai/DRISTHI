@@ -9,11 +9,26 @@ from typing import Any
 class CredentialRedactingFilter(logging.Filter):
     """Prevents sensitive password or key patterns from leaking into log outputs."""
 
-    PASSWORD_PATTERN = re.compile(r'(?i)(password|passwd|secret|api_key|token)["\']?\s*[:=]\s*["\']?([^"\'\s]+)["\']?')
+    PASSWORD_PATTERN = re.compile(
+        r'(?i)(password|passwd|secret|x-api-key|api[_-]?key|token)["\']?\s*[:=]\s*["\']?([^"\'\s&]+)["\']?'
+    )
+    DRISHTI_TOKEN_PATTERN = re.compile(r'\bdrishti_(?:live|ing|edl)_[A-Za-z0-9_-]{8,}\b')
+
+    @classmethod
+    def _redact_text(cls, value: str) -> str:
+        redacted = cls.PASSWORD_PATTERN.sub(r'\1: [REDACTED]', value)
+        return cls.DRISHTI_TOKEN_PATTERN.sub('[REDACTED_DRISHTI_KEY]', redacted)
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = self.PASSWORD_PATTERN.sub(r'\1: [REDACTED]', record.msg)
+        if record.args:
+            try:
+                rendered = record.getMessage()
+            except Exception:
+                rendered = str(record.msg)
+            record.msg = self._redact_text(rendered)
+            record.args = ()
+        elif isinstance(record.msg, str):
+            record.msg = self._redact_text(record.msg)
         return True
 
 

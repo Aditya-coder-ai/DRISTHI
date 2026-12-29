@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+import pytest
 
 from backend.app.models.rl import RLDecisionLog, RLExperienceLog, RLTenantPolicy
 from backend.app.models.session import AttackerSession
@@ -350,10 +351,11 @@ def test_websocket_manager_tenant_scoping():
         mgr = WebSocketManager()
         ws_alpha = FakeWebSocket()
         ws_beta = FakeWebSocket()
-        ws_global = FakeWebSocket()
+        ws_unscoped = FakeWebSocket()
         await mgr.connect(ws_alpha, tenant_id="tenant-alpha")
         await mgr.connect(ws_beta, tenant_id="tenant-beta")
-        await mgr.connect(ws_global)
+        with pytest.raises(ValueError):
+            await mgr.connect(ws_unscoped, tenant_id="")
 
         frame = {
             "type": "rl.action_selected",
@@ -361,10 +363,12 @@ def test_websocket_manager_tenant_scoping():
             "data": {"tenant_id": "tenant-alpha", "action": "OBSERVE_PASSIVE"},
         }
         await mgr.broadcast(frame)
+        # Unscoped messages missing tenant_id must be dropped
+        await mgr.broadcast({"type": "rl.action_selected", "data": {"action": "OBSERVE_PASSIVE"}})
 
         assert len(ws_alpha.messages) == 1
         assert len(ws_beta.messages) == 0
-        assert len(ws_global.messages) == 1
+        assert len(ws_unscoped.messages) == 0
 
     asyncio.run(_run())
 

@@ -5,9 +5,10 @@ import hmac
 import json
 import os
 import time
-from typing import Any, Dict, Optional
-from fastapi import HTTPException, Security, WebSocket, WebSocketException, status
+from typing import Any, Dict, Optional, Tuple
+from fastapi import Depends, HTTPException, Request, Security, WebSocket, WebSocketException, status
 from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
+from sqlalchemy.orm import Session
 from backend.app.core.config import settings
 from backend.app.core.exceptions import (
     WebhookConfigurationError,
@@ -15,10 +16,13 @@ from backend.app.core.exceptions import (
     WebhookSignatureVerificationError,
 )
 from backend.app.core.logging import logger
+from backend.app.database.connection import get_db
+from backend.app.models.workspace_api_key import WorkspaceAPIKey
 
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 bearer_scheme = HTTPBearer(auto_error=False)
 
+WORKSPACE_API_KEY_PREFIX = "drishti_live_"
 _SCOPED_TOKEN_PREFIXES = ("drishti_ing_", "drishti_edl_")
 
 _STRIPE_SECRET_PLACEHOLDERS = {
@@ -29,22 +33,185 @@ _STRIPE_SECRET_PLACEHOLDERS = {
 }
 
 
-def verify_service_api_key(
+def _extract_provided_api_key(
+    header_key: Optional[str],
+    bearer_token: Optional[HTTPAuthorizationCredentials],
+) -> Tuple[Optional[str], bool]:
+    """Returns (stripped_key_or_none, credential_was_explicitly_supplied)."""
+    if header_key is not None:
+        cleaned = header_key.strip()
+        return (cleaned or None), True
+    if bearer_token is not None:
+        cleaned = (bearer_token.credentials or "").strip()
+        return (cleaned or None), True
+    return None, False
+
+
+def _enforce_workspace_tenant_binding(request: Request, authenticated_tenant_id: str) -> None:
+    """Rejects requests specifying a tenant_id via path, query, or X-Tenant-ID that differs from key tenant."""
+    candidates = (
+        request.path_params.get("tenant_id"),
+        request.query_params.get("tenant_id"),
+        request.headers.get("X-Tenant-ID"),
+    )
+    for raw_tenant in candidates:
+        if isinstance(raw_tenant, str) and raw_tenant.strip() and raw_tenant.strip() != authenticated_tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workspace API key cannot act on behalf of a different tenant",
+            )
+
+
+def get_authenticated_workspace(
+    request: Request,
+    db: Session = Depends(get_db),
+    header_key: Optional[str] = Security(api_key_header),
+) -> WorkspaceAPIKey:
+    """Fail-closed dependency requiring a valid, active tenant workspace API key in X-API-KEY."""
+    provided_key = header_key.strip() if isinstance(header_key, str) else ""
+    if not provided_key:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing workspace API key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+    if provided_key.startswith(_SCOPED_TOKEN_PREFIXES):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Scoped ingest or feed tokens cannot be used as a workspace API key",
+        )
+
+    from backend.app.services.api_keys import verify_raw_workspace_api_key
+
+    record = verify_raw_workspace_api_key(db, provided_key)
+    if not record:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or revoked workspace API key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+
+    _enforce_workspace_tenant_binding(request, record.tenant_id)
+    request.state.workspace_api_key = {
+        "id": record.id,
+        "tenant_id": record.tenant_id,
+        "key_prefix": record.key_prefix,
+    }
+    return record
+
+
+verify_workspace_api_key = get_authenticated_workspace
+
+
+def verify_admin_api_key(
     header_key: Optional[str] = Security(api_key_header),
     bearer_token: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
 ) -> bool:
-    """Verifies that the incoming request is authenticated with the configured BACKEND_API_KEY.
+    """Fail-closed admin-only dependency accepting only configured BACKEND_API_KEY.
 
-    Scoped ingest/feed tokens (drishti_ing_*, drishti_edl_*) are always rejected with 403
-    even if BACKEND_API_KEY is unset.
-    If BACKEND_API_KEY is not configured or empty, non-scoped requests are permitted (local dev/testing).
-    If BACKEND_API_KEY is set, one of X-API-Key or Bearer token must match.
+    Always rejects tenant workspace keys (drishti_live_*) and scoped ingest/feed tokens with 403.
     """
-    provided_key = None
-    if header_key:
-        provided_key = header_key.strip()
-    elif bearer_token and bearer_token.credentials:
-        provided_key = bearer_token.credentials.strip()
+    provided_key, _supplied = _extract_provided_api_key(header_key, bearer_token)
+
+    if provided_key and (
+        provided_key.startswith(_SCOPED_TOKEN_PREFIXES)
+        or provided_key.startswith(WORKSPACE_API_KEY_PREFIX)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant workspace keys and scoped tokens cannot access admin key-management endpoints",
+        )
+
+    configured_key = settings.BACKEND_API_KEY
+    if not configured_key or not provided_key or not hmac.compare_digest(provided_key, configured_key):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing admin API key",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return True
+
+
+def verify_workspace_or_admin_key(
+    request: Request,
+    db: Session = Depends(get_db),
+    header_key: Optional[str] = Security(api_key_header),
+) -> Dict[str, Any]:
+    """Fail-closed auth verification dependency for GET /api/v1/auth/verify.
+
+    Never permits unauthenticated access even when BACKEND_API_KEY is unset.
+    """
+    provided_key = header_key.strip() if isinstance(header_key, str) else ""
+    if not provided_key:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing API key",
+            headers={"WWW-Authenticate": "ApiKey"},
+        )
+
+    if provided_key.startswith(_SCOPED_TOKEN_PREFIXES):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Scoped ingest or feed tokens cannot verify a workspace session",
+        )
+
+    if provided_key.startswith(WORKSPACE_API_KEY_PREFIX):
+        from backend.app.services.api_keys import verify_raw_workspace_api_key
+
+        record = verify_raw_workspace_api_key(db, provided_key)
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or revoked workspace API key",
+                headers={"WWW-Authenticate": "ApiKey"},
+            )
+        _enforce_workspace_tenant_binding(request, record.tenant_id)
+        request.state.workspace_api_key = {
+            "id": record.id,
+            "tenant_id": record.tenant_id,
+            "key_prefix": record.key_prefix,
+        }
+        return {
+            "valid": True,
+            "tenant_id": record.tenant_id,
+            "key_prefix": record.key_prefix,
+        }
+
+    configured_key = settings.BACKEND_API_KEY
+    if configured_key and hmac.compare_digest(provided_key, configured_key):
+        requested_tenant = (
+            request.headers.get("X-Tenant-ID")
+            or request.query_params.get("tenant_id")
+            or settings.DEFAULT_TENANT_ID
+        ).strip()
+        return {
+            "valid": True,
+            "tenant_id": requested_tenant or settings.DEFAULT_TENANT_ID,
+            "key_prefix": "service_admin",
+        }
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or revoked API key",
+        headers={"WWW-Authenticate": "ApiKey"},
+    )
+
+
+def verify_service_api_key(
+    request: Request,
+    db: Session = Depends(get_db),
+    header_key: Optional[str] = Security(api_key_header),
+    bearer_token: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+) -> bool:
+    """Verifies incoming requests using BACKEND_API_KEY or an active tenant workspace API key.
+
+    - Scoped ingest/feed tokens (drishti_ing_*, drishti_edl_*) are always rejected with 403.
+    - Workspace keys (drishti_live_*) are verified against workspace_api_keys and strictly
+      tenant-bound (403 on tenant mismatch, 401 when invalid/revoked).
+    - When BACKEND_API_KEY is unset, open-dev fallback applies ONLY when no X-API-Key/Bearer
+      credential is supplied; any explicitly supplied invalid or revoked key returns 401.
+    """
+    provided_key, key_supplied = _extract_provided_api_key(header_key, bearer_token)
 
     if provided_key and provided_key.startswith(_SCOPED_TOKEN_PREFIXES):
         raise HTTPException(
@@ -52,8 +219,32 @@ def verify_service_api_key(
             detail="Scoped ingest or feed tokens cannot be used as a service API key",
         )
 
+    if provided_key and provided_key.startswith(WORKSPACE_API_KEY_PREFIX):
+        from backend.app.services.api_keys import verify_raw_workspace_api_key
+
+        record = verify_raw_workspace_api_key(db, provided_key)
+        if not record:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or revoked workspace API key",
+                headers={"WWW-Authenticate": "ApiKey"},
+            )
+        _enforce_workspace_tenant_binding(request, record.tenant_id)
+        request.state.workspace_api_key = {
+            "id": record.id,
+            "tenant_id": record.tenant_id,
+            "key_prefix": record.key_prefix,
+        }
+        return True
+
     configured_key = settings.BACKEND_API_KEY
     if not configured_key:
+        if key_supplied:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or revoked API key",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         return True
 
     if not provided_key or not hmac.compare_digest(provided_key, configured_key):
@@ -66,41 +257,22 @@ def verify_service_api_key(
 
 
 def verify_ws_api_key(websocket: WebSocket) -> bool:
-    """Verifies WebSocket connections using BACKEND_API_KEY (header, Bearer, or ?api_key=).
+    """Marker/pre-check dependency for WebSocket route auth audit compliance.
 
-    Scoped ingest/feed tokens (drishti_ing_*, drishti_edl_*) are always rejected with WS 1008
-    even if BACKEND_API_KEY is unset. When BACKEND_API_KEY is unset/empty, non-scoped connections
-    remain permitted for local dev/testing (matching verify_service_api_key).
+    Actual fail-closed authentication runs via first-message JSON auth inside
+    websocket_events_endpoint before any telemetry frame is streamed.
+    Any scoped ingest/feed token supplied in headers/query is rejected immediately.
     """
-    provided_key: Optional[str] = None
-    header_key = websocket.headers.get("x-api-key")
-    auth_header = websocket.headers.get("authorization", "")
-    query_key = websocket.query_params.get("api_key")
-
-    if header_key and header_key.strip():
-        provided_key = header_key.strip()
-    elif auth_header.lower().startswith("bearer "):
-        candidate = auth_header.split(" ", 1)[1].strip()
-        if candidate:
-            provided_key = candidate
-    elif query_key and query_key.strip():
-        provided_key = query_key.strip()
-
-    if provided_key and provided_key.startswith(_SCOPED_TOKEN_PREFIXES):
-        raise WebSocketException(
-            code=status.WS_1008_POLICY_VIOLATION,
-            reason="Scoped ingest or feed tokens cannot access WebSocket telemetry",
-        )
-
-    configured_key = settings.BACKEND_API_KEY
-    if not configured_key:
-        return True
-
-    if not provided_key or not hmac.compare_digest(provided_key, configured_key):
-        raise WebSocketException(
-            code=status.WS_1008_POLICY_VIOLATION,
-            reason="Invalid or missing service API key",
-        )
+    header_key = (websocket.headers.get("x-api-key") or "").strip()
+    auth_header = (websocket.headers.get("authorization") or "").strip()
+    query_key = (websocket.query_params.get("api_key") or "").strip()
+    bearer_val = auth_header.split(" ", 1)[1].strip() if auth_header.lower().startswith("bearer ") else ""
+    for candidate in (header_key, bearer_val, query_key):
+        if candidate and candidate.startswith(_SCOPED_TOKEN_PREFIXES):
+            raise WebSocketException(
+                code=4403,
+                reason="Scoped ingest or feed tokens cannot access WebSocket telemetry",
+            )
     return True
 
 

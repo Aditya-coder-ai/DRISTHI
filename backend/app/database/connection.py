@@ -63,6 +63,7 @@ def init_db() -> None:
     import backend.app.models.mitre
     import backend.app.models.rl
     import backend.app.models.threat_intel
+    import backend.app.models.workspace_api_key
 
     Base.metadata.create_all(bind=engine)
     logger.info("Database schema initialized successfully.")

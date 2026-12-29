@@ -8,7 +8,6 @@ import {
   getStoredSessionMeta,
   handleFocusTrapTab,
   maskIngestToken,
-  setStoredSession,
 } from '../lib/bridgeCore';
 import type {
   BuiltinDecoyPersona,
@@ -106,7 +105,7 @@ function buildLocalPersonaSnippet(
 export interface ModalBridgeAdapter {
   getState: LiveBridge['getState'];
   getTargetHostLabel: LiveBridge['getTargetHostLabel'];
-  restart: () => Promise<ConnectResult>;
+  restart: (opts?: { tenantId?: string; apiKey?: string }) => Promise<ConnectResult>;
   disconnectToDemo: () => void;
   generateDeploymentBundle?: (
     payload: {
@@ -306,15 +305,13 @@ export function initModals(bridge?: ModalBridgeAdapter): (kind: ModalKind) => vo
         return;
       }
 
-      setStoredSession(tenant, apiKey || undefined);
-
       if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Connecting&hellip;</span>';
       }
 
       const result: ConnectResult = bridge
-        ? await bridge.restart()
+        ? await bridge.restart({ tenantId: tenant, apiKey })
         : { status: 'unreachable', hostLabel: 'localhost:8000', tenantId: tenant, staticHost: true };
 
       if (gen !== viewGen || backdrop.hidden) return;

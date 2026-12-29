@@ -240,6 +240,8 @@ export class LiveBridge {
   private manualDemo = false;
   private bootRunId = 0;
   private ws: WebSocket | null = null;
+  private wsAuthed = false;
+  private wsApiKey = '';
   private reconnectAttempts = 0;
   private reconnectTimer = 0;
   private heartbeatTimer = 0;
@@ -411,16 +413,17 @@ export class LiveBridge {
     void this.boot();
   }
 
-  async restart(): Promise<ConnectResult> {
+  async restart(candidate?: { tenantId?: string; apiKey?: string }): Promise<ConnectResult> {
     this.bootRunId += 1;
     this.manualDemo = false;
     this.stopped = false;
     this.clearTimers();
     this.abortInFlight();
     this.closeSocket();
+    this.wsApiKey = '';
     this.recentSeeded = false;
     this.reconnectAttempts = 0;
-    this.cfg = resolveConfig();
+    this.cfg = resolveBackendConfig(candidate?.tenantId);
 
     if (!this.started) {
       this.started = true;
@@ -437,7 +440,7 @@ export class LiveBridge {
       };
     }
 
-    return this.boot(true);
+    return this.boot(true, candidate);
   }
 
   disconnectToDemo(): void {
@@ -447,6 +450,7 @@ export class LiveBridge {
     this.clearTimers();
     this.abortInFlight();
     this.closeSocket();
+    this.wsApiKey = '';
     this.recentSeeded = false;
     this.reconnectAttempts = 0;
     this.cfg = resolveConfig();
@@ -461,6 +465,7 @@ export class LiveBridge {
     this.clearTimers();
     this.abortInFlight();
     this.closeSocket();
+    this.wsApiKey = '';
   }
 
   private emitState(mode: BridgeMode, force = false): void {
@@ -502,6 +507,7 @@ export class LiveBridge {
   }
 
   private closeSocket(): void {
+    this.wsAuthed = false;
     if (this.ws) {
       const sock = this.ws;
       this.ws = null;
@@ -517,14 +523,14 @@ export class LiveBridge {
     }
   }
 
-  private buildAuthHeaders(): Record<string, string> {
+  private buildAuthHeaders(apiKeyOverride?: string, tenantOverride?: string): Record<string, string> {
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      'X-Tenant-ID': this.cfg.tenantId,
+      'X-Tenant-ID': (tenantOverride ?? this.cfg.tenantId).trim(),
     };
-    const sessionKey = safeSessionGet(SESSION_API_KEY_KEYS);
-    if (sessionKey) {
-      headers['X-API-Key'] = sessionKey;
+    const key = apiKeyOverride !== undefined ? apiKeyOverride.trim() : safeSessionGet(SESSION_API_KEY_KEYS);
+    if (key) {
+      headers['X-API-Key'] = key;
     }
     return headers;
   }
@@ -584,14 +590,48 @@ export class LiveBridge {
     return (status === 'healthy' || status === 'ok') && db !== 'disconnected';
   }
 
-  private async fetchDashboardStats(): Promise<
+  private async verifyAuth(
+    apiKey: string,
+    tenantId: string,
+  ): Promise<
+    | { ok: true; tenantId: string }
+    | { ok: false; authError: 401 | 403 | null }
+  > {
+    const res = await this.fetchJsonWithTimeout(
+      `${this.cfg.apiBase}/api/v1/auth/verify?tenant_id=${encodeURIComponent(tenantId)}`,
+      STATS_TIMEOUT_MS,
+      this.buildAuthHeaders(apiKey, tenantId),
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        authError: res.reason === 'auth' && (res.status === 401 || res.status === 403) ? res.status : null,
+      };
+    }
+    if (res.data.valid !== true) {
+      return { ok: false, authError: 401 };
+    }
+    const verifiedTenant =
+      typeof res.data.tenant_id === 'string' && res.data.tenant_id.trim()
+        ? res.data.tenant_id.trim()
+        : tenantId;
+    if (verifiedTenant !== tenantId) {
+      return { ok: false, authError: 403 };
+    }
+    return { ok: true, tenantId: verifiedTenant };
+  }
+
+  private async fetchDashboardStats(
+    apiKeyOverride?: string,
+    tenantOverride?: string,
+  ): Promise<
     | { ok: true; stats: LiveStatsPayload }
     | { ok: false; authError: 401 | 403 | null }
   > {
     const res = await this.fetchJsonWithTimeout(
       `${this.cfg.apiBase}/api/dashboard/stats`,
       STATS_TIMEOUT_MS,
-      this.buildAuthHeaders(),
+      this.buildAuthHeaders(apiKeyOverride, tenantOverride),
     );
     if (!res.ok) {
       return {
@@ -631,14 +671,23 @@ export class LiveBridge {
     }
   }
 
-  private async boot(bypassNegativeCache = false): Promise<ConnectResult> {
+  private async boot(
+    bypassNegativeCache = false,
+    candidate?: { tenantId?: string; apiKey?: string },
+  ): Promise<ConnectResult> {
     const runId = this.bootRunId;
+    const targetTenant = this.cfg.tenantId;
+    const hasCandidate = candidate !== undefined;
+    const activeKey = hasCandidate
+      ? (candidate?.apiKey ?? '').trim()
+      : safeSessionGet(SESSION_API_KEY_KEYS);
+
     const healthy = await this.probeHealth(bypassNegativeCache);
     if (this.stopped || this.manualDemo || runId !== this.bootRunId) {
       return {
         status: 'unreachable',
         hostLabel: this.cfg.hostLabel,
-        tenantId: this.cfg.tenantId,
+        tenantId: targetTenant,
         staticHost: false,
       };
     }
@@ -647,34 +696,71 @@ export class LiveBridge {
       return {
         status: 'unreachable',
         hostLabel: this.cfg.hostLabel,
-        tenantId: this.cfg.tenantId,
+        tenantId: targetTenant,
         staticHost: false,
       };
     }
 
-    const statsResult = await this.fetchDashboardStats();
+    const verifyResult = await this.verifyAuth(activeKey, targetTenant);
     if (this.stopped || this.manualDemo || runId !== this.bootRunId) {
       return {
         status: 'unreachable',
         hostLabel: this.cfg.hostLabel,
-        tenantId: this.cfg.tenantId,
+        tenantId: targetTenant,
+        staticHost: false,
+      };
+    }
+    if (!verifyResult.ok) {
+      if (verifyResult.authError) {
+        clearStoredApiKey();
+      }
+      this.fallbackToDemo();
+      if (verifyResult.authError) {
+        return {
+          status: 'auth_error',
+          hostLabel: this.cfg.hostLabel,
+          tenantId: targetTenant,
+          httpStatus: verifyResult.authError,
+        };
+      }
+      return {
+        status: 'unreachable',
+        hostLabel: this.cfg.hostLabel,
+        tenantId: targetTenant,
+        staticHost: false,
+      };
+    }
+
+    if (hasCandidate) {
+      setStoredSession(targetTenant, activeKey || undefined);
+    }
+
+    const statsResult = await this.fetchDashboardStats(activeKey, targetTenant);
+    if (this.stopped || this.manualDemo || runId !== this.bootRunId) {
+      return {
+        status: 'unreachable',
+        hostLabel: this.cfg.hostLabel,
+        tenantId: targetTenant,
         staticHost: false,
       };
     }
     if (!statsResult.ok) {
+      if (statsResult.authError) {
+        clearStoredApiKey();
+      }
       this.fallbackToDemo();
       if (statsResult.authError) {
         return {
           status: 'auth_error',
           hostLabel: this.cfg.hostLabel,
-          tenantId: this.cfg.tenantId,
+          tenantId: targetTenant,
           httpStatus: statsResult.authError,
         };
       }
       return {
         status: 'unreachable',
         hostLabel: this.cfg.hostLabel,
-        tenantId: this.cfg.tenantId,
+        tenantId: targetTenant,
         staticHost: false,
       };
     }
@@ -685,11 +771,11 @@ export class LiveBridge {
     this.callbacks.onStats?.(stats);
     this.seedRecentEvents(stats.recent_events);
     this.startStatsRefresh();
-    this.connectSocket();
+    this.connectSocket(activeKey);
     return {
       status: 'connected',
       hostLabel: this.cfg.hostLabel,
-      tenantId: this.cfg.tenantId,
+      tenantId: targetTenant,
       totalEvents: stats.total_events,
     };
   }
@@ -706,8 +792,12 @@ export class LiveBridge {
         return;
       }
       void this.fetchDashboardStats().then((res) => {
-        if (!this.stopped && !this.manualDemo && this.state.mode === 'live' && res.ok) {
+        if (this.stopped || this.manualDemo || this.state.mode !== 'live') return;
+        if (res.ok) {
           this.callbacks.onStats?.(res.stats);
+        } else if (res.authError) {
+          clearStoredApiKey();
+          this.fallbackToDemo();
         }
       });
     }, STATS_REFRESH_MS);
@@ -720,6 +810,7 @@ export class LiveBridge {
         this.stopped ||
         this.manualDemo ||
         !this.ws ||
+        !this.wsAuthed ||
         this.ws.readyState !== WebSocket.OPEN ||
         document.visibilityState !== 'visible'
       ) {
@@ -733,9 +824,21 @@ export class LiveBridge {
     }, HEARTBEAT_MS);
   }
 
-  private connectSocket(): void {
+  private connectSocket(apiKeyOverride?: string): void {
     if (this.stopped || this.manualDemo) return;
     this.closeSocket();
+
+    const activeKey = (
+      apiKeyOverride !== undefined
+        ? apiKeyOverride
+        : this.wsApiKey || safeSessionGet(SESSION_API_KEY_KEYS)
+    ).trim();
+    if (!activeKey) {
+      clearStoredApiKey();
+      this.fallbackToDemo();
+      return;
+    }
+    this.wsApiKey = activeKey;
 
     const url = `${this.cfg.wsBase}/ws/events?tenant_id=${encodeURIComponent(this.cfg.tenantId)}`;
     let sock: WebSocket;
@@ -746,19 +849,60 @@ export class LiveBridge {
       return;
     }
     this.ws = sock;
+    this.wsAuthed = false;
 
     sock.onopen = () => {
       if (this.stopped || this.manualDemo || this.ws !== sock) return;
-      this.reconnectAttempts = 0;
-      if (this.state.mode !== 'live') {
-        this.emitState('live');
+      const keyForAuth = (this.wsApiKey || safeSessionGet(SESSION_API_KEY_KEYS)).trim();
+      if (!keyForAuth) {
+        clearStoredApiKey();
+        this.fallbackToDemo();
+        return;
       }
-      this.startHeartbeat();
-      this.startStatsRefresh();
+      try {
+        sock.send(
+          JSON.stringify({
+            type: 'auth',
+            api_key: keyForAuth,
+            tenant_id: this.cfg.tenantId,
+          }),
+        );
+      } catch {
+        // onclose handles retry / fallback cleanly.
+      }
     };
 
     sock.onmessage = (event) => {
       if (this.stopped || this.manualDemo || this.ws !== sock || typeof event.data !== 'string') return;
+      if (!this.wsAuthed) {
+        let parsedAuth: unknown;
+        try {
+          parsedAuth = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (
+          parsedAuth &&
+          typeof parsedAuth === 'object' &&
+          !Array.isArray(parsedAuth) &&
+          (parsedAuth as Record<string, unknown>).type === 'auth_ok'
+        ) {
+          const ackTenant = (parsedAuth as Record<string, unknown>).tenant_id;
+          if (typeof ackTenant === 'string' && ackTenant.trim() && ackTenant.trim() !== this.cfg.tenantId) {
+            clearStoredApiKey();
+            this.fallbackToDemo();
+            return;
+          }
+          this.wsAuthed = true;
+          this.reconnectAttempts = 0;
+          if (this.state.mode !== 'live') {
+            this.emitState('live');
+          }
+          this.startHeartbeat();
+          this.startStatsRefresh();
+        }
+        return;
+      }
       const parsed = parseWsFrame(event.data);
       if (parsed) {
         this.callbacks.onLiveEvent?.(parsed.row, parsed.increment);
@@ -769,13 +913,21 @@ export class LiveBridge {
       // onclose handles reconnect / fallback cleanly.
     };
 
-    sock.onclose = () => {
+    sock.onclose = (ev?: CloseEvent) => {
       if (this.ws === sock) {
         this.ws = null;
       }
+      this.wsAuthed = false;
       if (this.heartbeatTimer) {
         window.clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = 0;
+      }
+      const closeCode = typeof ev?.code === 'number' ? ev.code : 0;
+      if (closeCode === 4401 || closeCode === 4403) {
+        clearStoredApiKey();
+        this.wsApiKey = '';
+        this.fallbackToDemo();
+        return;
       }
       if (!this.stopped && !this.manualDemo) {
         this.scheduleReconnect();
@@ -801,6 +953,7 @@ export class LiveBridge {
   private fallbackToDemo(): void {
     this.clearTimers();
     this.closeSocket();
+    this.wsApiKey = '';
     this.recentSeeded = false;
     this.emitState('demo');
   }
@@ -809,8 +962,12 @@ export class LiveBridge {
     if (this.stopped || this.manualDemo || this.state.mode !== 'live') return;
     if (document.visibilityState === 'visible') {
       void this.fetchDashboardStats().then((res) => {
-        if (!this.stopped && !this.manualDemo && this.state.mode === 'live' && res.ok) {
+        if (this.stopped || this.manualDemo || this.state.mode !== 'live') return;
+        if (res.ok) {
           this.callbacks.onStats?.(res.stats);
+        } else if (res.authError) {
+          clearStoredApiKey();
+          this.fallbackToDemo();
         }
       });
     }

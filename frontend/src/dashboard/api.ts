@@ -297,7 +297,7 @@ export class DashboardApiClient {
 
   /**
    * Resolves LIVE vs DEMO strictly:
-   * LIVE only if /api/health succeeds AND authenticated GET /api/v1/rl/policy returns 2xx.
+   * LIVE only if /api/health succeeds AND authenticated GET /api/v1/auth/verify returns 200 with valid=true.
    * Does not persist rejected keys.
    */
   async probeConnection(
@@ -322,16 +322,29 @@ export class DashboardApiClient {
     if (!healthy) {
       return { status: 'unreachable', hostLabel: cfg.hostLabel, staticHost: false };
     }
-    const probeRes = await this.request<Record<string, unknown>>('/api/v1/rl/policy', {
-      tenantOverride: tenantId,
-      apiKeyOverride: candidateApiKey !== undefined ? candidateApiKey : getStoredApiKey(),
-      skipAuthDrop: true,
-    });
+    const probeRes = await this.request<{ valid?: boolean; tenant_id?: string; key_prefix?: string }>(
+      `/api/v1/auth/verify?tenant_id=${encodeURIComponent(tenantId)}`,
+      {
+        tenantOverride: tenantId,
+        apiKeyOverride: candidateApiKey !== undefined ? candidateApiKey : getStoredApiKey(),
+        skipAuthDrop: true,
+      },
+    );
     if (!probeRes.ok) {
       if (probeRes.kind === 'auth' && (probeRes.status === 401 || probeRes.status === 403)) {
         return { status: 'auth_error', httpStatus: probeRes.status, hostLabel: cfg.hostLabel };
       }
       return { status: 'unreachable', hostLabel: cfg.hostLabel, staticHost: false };
+    }
+    if (probeRes.data?.valid !== true) {
+      return { status: 'auth_error', httpStatus: 401, hostLabel: cfg.hostLabel };
+    }
+    if (
+      typeof probeRes.data.tenant_id === 'string' &&
+      probeRes.data.tenant_id.trim() &&
+      probeRes.data.tenant_id.trim() !== tenantId.trim()
+    ) {
+      return { status: 'auth_error', httpStatus: 403, hostLabel: cfg.hostLabel };
     }
     return {
       status: 'live',

@@ -15,6 +15,7 @@ from backend.app.models.mitre import MitreMapping
 from backend.app.models.alert import SecurityAlert
 from backend.app.models.rl import RLTenantPolicy, RLDecisionLog, RLExperienceLog
 from backend.app.models.threat_intel import ThreatFeedConfig, BlocklistRule, ThreatFeedToken
+from backend.app.models.workspace_api_key import WorkspaceAPIKey
 
 __all__ = [
     "Base",
@@ -39,5 +40,6 @@ __all__ = [
     "ThreatFeedConfig",
     "BlocklistRule",
     "ThreatFeedToken",
+    "WorkspaceAPIKey",
 ]
 

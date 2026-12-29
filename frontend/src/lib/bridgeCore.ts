@@ -199,7 +199,7 @@ export function sanitizeText(value: unknown, fallback = '', maxLen = 42): string
   if (!cleaned) return fallback;
   // Never surface credential-like fragments or long high-entropy token strings
   if (
-    /(password|passwd|secret|bearer|api[_-]?key|auth[_-]?token|drishti_(?:ing|edl)_[A-Za-z0-9_-]{8,})/i.test(cleaned) ||
+    /(password|passwd|secret|bearer|api[_-]?key|auth[_-]?token|drishti_(?:live|ing|edl)_[A-Za-z0-9_-]{8,})/i.test(cleaned) ||
     /[A-Za-z0-9_-]{32,}/.test(cleaned)
   ) {
     return '[redacted]';

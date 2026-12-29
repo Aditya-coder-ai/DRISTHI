@@ -29,6 +29,7 @@ from backend.app.api.routes import (
     ingest_tokens,
     rl,
     threat_intel,
+    auth,
 )
 from backend.app.core.config import settings
 from backend.app.core.exceptions import DrishtiException
@@ -115,6 +116,7 @@ app.include_router(incidents.router, prefix="/api/v1", tags=["Incidents"])
 app.include_router(ingest_tokens.router, prefix="/api/v1", tags=["Ingest Tokens & Bundles"])
 app.include_router(rl.router, prefix="/api/v1", tags=["RL Adaptive Deception"])
 app.include_router(threat_intel.router, prefix="/api/v1", tags=["Threat Intel Blocklist Feed"])
+app.include_router(auth.router, prefix="/api/v1", tags=["Workspace Auth & API Keys"])
 app.include_router(websocket.router, tags=["WebSockets"])
 
 

@@ -33,6 +33,10 @@ PUBLIC_ROUTE_ALLOWLIST = {
 
 AUTH_DEPENDENCIES = {
     "verify_service_api_key",
+    "verify_admin_api_key",
+    "verify_workspace_or_admin_key",
+    "verify_workspace_api_key",
+    "get_authenticated_workspace",
     "verify_ingest_or_service_api_key",
     "verify_feed_or_service_api_key",
     "verify_ws_api_key",

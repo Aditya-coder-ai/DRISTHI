@@ -4,7 +4,7 @@
  * strict tenant-frame filtering, and clean teardown.
  */
 
-import { formatTime, maskIp, pickFirstMitre, sanitizeText } from '../lib/bridgeCore';
+import { clearStoredApiKey, formatTime, getStoredApiKey, maskIp, pickFirstMitre, sanitizeText } from '../lib/bridgeCore';
 import { redactIntelText, redactIntelValue } from './redaction';
 import type {
   AlertMitreTechnique,
@@ -241,26 +241,37 @@ export class DashboardWsClient {
   private heartbeatTimer = 0;
   private attempts = 0;
   private closed = true;
+  private authed = false;
   private wsBase = '';
   private tenantId = '';
+  private apiKey = '';
   private readonly onEvent: (event: WsEvent) => void;
+  private readonly onAuthFailure?: (code: 4401 | 4403) => void;
 
-  constructor(onEvent: (event: WsEvent) => void) {
+  constructor(
+    onEvent: (event: WsEvent) => void,
+    onAuthFailure?: (code: 4401 | 4403) => void,
+  ) {
     this.onEvent = onEvent;
+    this.onAuthFailure = onAuthFailure;
   }
 
-  connect(wsBase: string, tenantId: string): void {
+  connect(wsBase: string, tenantId: string, apiKey?: string): void {
     this.close();
     if (!wsBase || !tenantId) return;
     this.closed = false;
+    this.authed = false;
     this.wsBase = wsBase;
     this.tenantId = tenantId;
+    this.apiKey = (apiKey ?? '').trim();
     this.attempts = 0;
     this.openSocket();
   }
 
   close(): void {
     this.closed = true;
+    this.authed = false;
+    this.apiKey = '';
     this.clearTimers();
     if (this.ws) {
       const sock = this.ws;
@@ -277,8 +288,19 @@ export class DashboardWsClient {
     }
   }
 
+  private resolveActiveKey(): string {
+    return this.apiKey || getStoredApiKey();
+  }
+
   private openSocket(): void {
     if (this.closed) return;
+    const activeKey = this.resolveActiveKey();
+    if (!activeKey) {
+      this.closed = true;
+      this.clearTimers();
+      this.onAuthFailure?.(4401);
+      return;
+    }
     const url = `${this.wsBase}/ws/events?tenant_id=${encodeURIComponent(this.tenantId)}`;
     let sock: WebSocket;
     try {
@@ -288,15 +310,69 @@ export class DashboardWsClient {
       return;
     }
     this.ws = sock;
+    this.authed = false;
 
     sock.onopen = () => {
       if (this.closed || this.ws !== sock) return;
-      this.attempts = 0;
-      this.startHeartbeat();
+      const keyForAuth = this.resolveActiveKey();
+      if (!keyForAuth) {
+        this.closed = true;
+        this.clearTimers();
+        try {
+          sock.close(1000, 'missing_api_key');
+        } catch {
+          // Ignore close errors.
+        }
+        this.onAuthFailure?.(4401);
+        return;
+      }
+      try {
+        sock.send(
+          JSON.stringify({
+            type: 'auth',
+            api_key: keyForAuth,
+            tenant_id: this.tenantId,
+          }),
+        );
+      } catch {
+        // onclose drives retry or fallback.
+      }
     };
 
     sock.onmessage = (ev) => {
       if (this.closed || this.ws !== sock || typeof ev.data !== 'string') return;
+      if (!this.authed) {
+        let parsedAuth: unknown;
+        try {
+          parsedAuth = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (
+          parsedAuth &&
+          typeof parsedAuth === 'object' &&
+          !Array.isArray(parsedAuth) &&
+          (parsedAuth as Record<string, unknown>).type === 'auth_ok'
+        ) {
+          const ackTenant = (parsedAuth as Record<string, unknown>).tenant_id;
+          if (typeof ackTenant === 'string' && ackTenant.trim() && ackTenant.trim() !== this.tenantId) {
+            this.closed = true;
+            this.clearTimers();
+            clearStoredApiKey();
+            try {
+              sock.close(1000, 'tenant_mismatch');
+            } catch {
+              // Ignore close errors.
+            }
+            this.onAuthFailure?.(4403);
+            return;
+          }
+          this.authed = true;
+          this.attempts = 0;
+          this.startHeartbeat();
+        }
+        return;
+      }
       const parsed = parseDashboardWsFrame(ev.data, this.tenantId);
       if (parsed) this.onEvent(parsed);
     };
@@ -305,11 +381,21 @@ export class DashboardWsClient {
       // onclose drives reconnection.
     };
 
-    sock.onclose = () => {
+    sock.onclose = (ev?: CloseEvent) => {
       if (this.ws === sock) this.ws = null;
+      this.authed = false;
       if (this.heartbeatTimer) {
         window.clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = 0;
+      }
+      const closeCode = typeof ev?.code === 'number' ? ev.code : 0;
+      if (closeCode === 4401 || closeCode === 4403) {
+        this.closed = true;
+        this.apiKey = '';
+        this.clearTimers();
+        clearStoredApiKey();
+        this.onAuthFailure?.(closeCode);
+        return;
       }
       if (!this.closed) this.scheduleReconnect();
     };

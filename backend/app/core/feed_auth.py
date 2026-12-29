@@ -5,9 +5,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Dict, Optional, Tuple
 
-from fastapi import Request, Security, status
+from fastapi import Depends, Request, Security, status
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from backend.app.core.security import api_key_header, bearer_scheme, verify_service_api_key
@@ -112,10 +113,16 @@ class FeedTokenBoundaryMiddleware(BaseHTTPMiddleware):
 
 def verify_feed_or_service_api_key(
     request: Request,
+    db: Session = Depends(get_db),
     header_key: Optional[str] = Security(api_key_header),
     bearer_token: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
 ) -> bool:
-    """Permits requests already authenticated by FeedTokenBoundaryMiddleware or valid BACKEND_API_KEY."""
+    """Permits requests already authenticated by FeedTokenBoundaryMiddleware or valid BACKEND_API_KEY/workspace key."""
     if getattr(request.state, "feed_token", None):
         return True
-    return verify_service_api_key(header_key=header_key, bearer_token=bearer_token)
+    return verify_service_api_key(
+        request=request,
+        db=db,
+        header_key=header_key,
+        bearer_token=bearer_token,
+    )

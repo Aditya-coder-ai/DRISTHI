@@ -80,7 +80,10 @@ export class DashboardStore {
       getActiveRoute: () => this.activeRoute,
       onEmit: (toast) => this.pushToast(toast),
     });
-    this.ws = new DashboardWsClient((ev) => this.handleWsEvent(ev));
+    this.ws = new DashboardWsClient(
+      (ev) => this.handleWsEvent(ev),
+      (code) => this.dropToDemoOnAuthError(code),
+    );
     this.api = new DashboardApiClient({
       getMode: () => this.mode,
       getTenantId: () => this.tenantId,
@@ -89,8 +92,8 @@ export class DashboardStore {
       ensureDemoState: () => this.ensureDemoState(),
       getSessionIngestTokens: () => [...this.sessionIngestTokens],
       recordSessionIngestToken: (tok) => this.upsertSessionIngestToken(tok),
-      onAuthFailure: () => {
-        this.dropToDemoOnAuthError();
+      onAuthFailure: (status) => {
+        this.dropToDemoOnAuthError(status);
       },
     });
   }
@@ -319,7 +322,7 @@ export class DashboardStore {
       this.demoState = null;
       this.telemetryHistory = [];
       this.emitState();
-      this.ws.connect(probe.wsBase, cleanTenant);
+      this.ws.connect(probe.wsBase, cleanTenant, cleanKey || undefined);
       void this.refreshLiveOpenCount();
       return { status: 'connected', hostLabel: probe.hostLabel, tenantId: cleanTenant };
     }
@@ -386,7 +389,7 @@ export class DashboardStore {
     this.tenantResetListeners.forEach((fn) => fn());
   }
 
-  private dropToDemoOnAuthError(): void {
+  private dropToDemoOnAuthError(reasonCode?: number): void {
     clearStoredApiKey();
     if (this.mode === 'demo') return;
     this.isolateAndReset(this.tenantId);
@@ -394,10 +397,11 @@ export class DashboardStore {
     this.hostLabel = 'demo';
     this.emitState();
     void this.hydrateDemoState(this.epoch);
+    const label = reasonCode === 4401 || reasonCode === 4403 ? `WS ${reasonCode}` : `${reasonCode ?? '401/403'}`;
     this.pushToast({
       severity: 'HIGH',
       title: 'Session Expired',
-      message: 'API key rejected (401/403). Switched to DEMO MODE; rejected key was not saved.',
+      message: `API key rejected (${label}). Switched to DEMO MODE; rejected key was not saved.`,
     });
   }
 

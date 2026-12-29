@@ -432,3 +432,76 @@ def test_0017_orphan_preflight_fails_loudly_without_deleting_rows():
             assert cnt == 1
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_0018_workspace_api_keys_migration_and_cascade():
+    """Verify 0018 creates workspace_api_keys with FK cascade, unique key_hash, and downgrades cleanly."""
+    temp_dir = tempfile.mkdtemp()
+    db_path = Path(temp_dir) / "ws_keys_0018_test.db"
+    db_url = f"sqlite:///{db_path}"
+
+    backend_dir = Path(__file__).resolve().parent.parent.parent
+    project_root = backend_dir.parent
+    alembic_cfg = Config(str(project_root / "alembic.ini"))
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+
+    try:
+        command.upgrade(alembic_cfg, "head")
+        engine = create_engine(db_url)
+
+        with engine.connect() as conn:
+            tables = set(inspect(conn).get_table_names())
+            assert "workspace_api_keys" in tables
+
+            cols = {c["name"] for c in inspect(conn).get_columns("workspace_api_keys")}
+            assert {
+                "id",
+                "tenant_id",
+                "key_prefix",
+                "key_hash",
+                "label",
+                "is_active",
+                "created_at",
+                "last_used_at",
+                "revoked_at",
+            }.issubset(cols)
+
+            fks = inspect(conn).get_foreign_keys("workspace_api_keys")
+            tenant_fk = next((fk for fk in fks if fk.get("constrained_columns") == ["tenant_id"]), None)
+            assert tenant_fk is not None
+            assert tenant_fk.get("referred_table") == "tenants"
+            assert (tenant_fk.get("options") or {}).get("ondelete", "").upper() == "CASCADE"
+
+        with engine.begin() as conn:
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+            conn.execute(
+                text(
+                    "INSERT INTO tenants (tenant_id, name, is_active) "
+                    "VALUES ('tenant-ws0018', 'WS Key Migration Tenant', TRUE)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO workspace_api_keys (tenant_id, key_prefix, key_hash, label, is_active) "
+                    "VALUES ('tenant-ws0018', 'drishti_live_0000000', :h, 'Migration Test', TRUE)"
+                ),
+                {"h": "b" * 64},
+            )
+            assert conn.execute(text("SELECT COUNT(*) FROM workspace_api_keys WHERE tenant_id='tenant-ws0018'")).scalar() == 1
+            conn.execute(text("DELETE FROM tenants WHERE tenant_id = 'tenant-ws0018'"))
+            assert conn.execute(text("SELECT COUNT(*) FROM workspace_api_keys WHERE tenant_id='tenant-ws0018'")).scalar() == 0
+
+        engine.dispose()
+        command.downgrade(alembic_cfg, "0017_security_alerts_tenant_fk")
+        with engine.connect() as conn:
+            assert "workspace_api_keys" not in set(inspect(conn).get_table_names())
+
+        engine.dispose()
+        command.upgrade(alembic_cfg, "head")
+        with engine.connect() as conn:
+            assert "workspace_api_keys" in set(inspect(conn).get_table_names())
+        engine.dispose()
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
