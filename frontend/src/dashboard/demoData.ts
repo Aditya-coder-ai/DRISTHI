@@ -22,11 +22,13 @@ import type {
   IntegrationEndpoint,
   LiveTelemetryItem,
   MitreMatrix,
+  MonitoredWebsite,
   RLDecision,
   RLPolicy,
   SecurityAlert,
   ThreatOverview,
   WebhookDelivery,
+  WebsiteConnectors,
 } from './types';
 
 import {
@@ -112,6 +114,7 @@ export interface DemoState {
   honeytokens: Honeytoken[];
   integrations: IntegrationEndpoint[];
   deliveries: WebhookDelivery[];
+  websites: MonitoredWebsite[];
   telemetry: LiveTelemetryItem[];
 }
 
@@ -1529,6 +1532,21 @@ export function createDemoState(tenantId: string): DemoState {
     },
   };
 
+  const websites: MonitoredWebsite[] = [
+    {
+      id: 1,
+      site_id: 'drishti_site_000000000000000000000001',
+      tenant_id: t,
+      name: 'Main Storefront (Demo)',
+      origin: 'https://shop.example.com',
+      trap_paths: ['/.env', '/wp-login.php', '/admin/backup', '/api/internal/debug'],
+      is_active: true,
+      connection_status: 'connected',
+      last_event_at: isoAgo(12),
+      created_at: isoAgo(60 * 24 * 3),
+    },
+  ];
+
   return {
     tenantId: t,
     stats,
@@ -1548,6 +1566,7 @@ export function createDemoState(tenantId: string): DemoState {
     honeytokens,
     integrations,
     deliveries,
+    websites,
     telemetry,
   };
 }
@@ -1855,5 +1874,62 @@ export function buildDemoBundle(
       'DEMO MODE: compose bundle generated locally in memory.',
       'One-time ingest token is masked by default and never saved to sessionStorage.',
     ],
+  };
+}
+
+export function buildDemoWebsiteConnectors(site: MonitoredWebsite): WebsiteConnectors {
+  const base = 'https://drishti.example.com';
+  const pathsJson = JSON.stringify(site.trap_paths);
+  return {
+    site_id: site.site_id,
+    tenant_id: site.tenant_id,
+    name: site.name,
+    origin: site.origin,
+    trap_paths: [...site.trap_paths],
+    backend_url: base,
+    token_placeholder: '<DRISHTI_INGEST_TOKEN>',
+    snippets: {
+      html_script: `<script async src="${base}/sdk/v1/drishti-trap.js" data-site="${site.site_id}" data-api="${base}"></script>`,
+      cloudflare_worker: [
+        '// DRISTHI Edge Decoy Cloudflare Worker (worker.js)',
+        '// Set secret: wrangler secret put DRISHTI_INGEST_TOKEN',
+        `const TRAP_PATHS = new Set(${pathsJson});`,
+        `const DRISHTI_INGEST_URL = ${JSON.stringify(`${base}/api/v1/events/ingest`)};`,
+        `const DRISHTI_SITE_ID = ${JSON.stringify(site.site_id)};`,
+        'export default {',
+        '  async fetch(request, env, ctx) {',
+        '    const url = new URL(request.url);',
+        '    if (!TRAP_PATHS.has(url.pathname)) return fetch(request);',
+        '    ctx.waitUntil(fetch(DRISHTI_INGEST_URL, {',
+        "      method: 'POST',",
+        "      headers: { 'content-type': 'application/json', 'X-Drishti-Ingest-Token': env.DRISHTI_INGEST_TOKEN || '<DRISHTI_INGEST_TOKEN>' },",
+        "      body: JSON.stringify({ protocol: 'HTTP', source_service: 'web', asset_id: DRISHTI_SITE_ID, source_ip: request.headers.get('cf-connecting-ip') || '0.0.0.0', event_type: 'suspicious_request', severity: 'high', status: 'detected', timestamp: new Date().toISOString(), metadata: { trap_type: 'hidden_admin_probe', path: url.pathname, connector: 'cloudflare_worker' } }),",
+        '    }).catch(() => {}));',
+        "    return new Response('Unauthorized', { status: 401 });",
+        '  },',
+        '};',
+      ].join('\n'),
+      express_middleware: [
+        '// Express.js / Next.js Route Middleware',
+        `const TRAP_PATHS = new Set(${pathsJson});`,
+        "const DRISHTI_TOKEN = process.env.DRISHTI_INGEST_TOKEN || '<DRISHTI_INGEST_TOKEN>';",
+        'export function drishtiTrapMiddleware(req, res, next) {',
+        '  if (!TRAP_PATHS.has(req.path)) return next();',
+        `  fetch(${JSON.stringify(`${base}/api/v1/events/ingest`)}, { method: 'POST', headers: { 'content-type': 'application/json', 'X-Drishti-Ingest-Token': DRISHTI_TOKEN }, body: JSON.stringify({ protocol: 'HTTP', source_service: 'web', asset_id: ${JSON.stringify(site.site_id)}, event_type: 'suspicious_request', severity: 'high', status: 'detected', timestamp: new Date().toISOString(), metadata: { trap_type: 'hidden_admin_probe', path: req.path } }) }).catch(() => {});`,
+        "  res.status(403).json({ error: 'unauthorized' });",
+        '}',
+      ].join('\n'),
+      fastapi_middleware: [
+        '# FastAPI Middleware (set DRISHTI_INGEST_TOKEN in env)',
+        `TRAP_PATHS = set(${pathsJson})`,
+        "DRISHTI_TOKEN = os.environ.get('DRISHTI_INGEST_TOKEN', '<DRISHTI_INGEST_TOKEN>')",
+        "# Intercept TRAP_PATHS and emit POST to /api/v1/events/ingest with asset_id=" + site.site_id,
+      ].join('\n'),
+      robots_txt: [
+        '# Optional robots.txt bait entries',
+        'User-agent: *',
+        ...site.trap_paths.map((p) => `Disallow: ${p}`),
+      ].join('\n'),
+    },
   };
 }

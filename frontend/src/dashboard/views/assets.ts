@@ -16,6 +16,7 @@ import type {
   Honeytoken,
   HoneytokenType,
   IntegrationEndpoint,
+  MonitoredWebsite,
   WebhookDelivery,
 } from '../types';
 import {
@@ -39,6 +40,16 @@ const CATEGORY_LABELS: Record<string, string> = {
   custom: 'Custom',
 };
 
+const CONNECTOR_LABELS: Record<string, string> = {
+  html_script: 'HTML Script Tag',
+  cloudflare_worker: 'Cloudflare Worker (worker.js)',
+  express_middleware: 'Express / Next.js Middleware',
+  fastapi_middleware: 'FastAPI Middleware',
+  robots_txt: 'robots.txt Bait',
+};
+
+const DEFAULT_WEBSITE_TRAP_PATHS = ['/.env', '/wp-login.php', '/admin/backup', '/api/internal/debug'];
+
 export interface AssetsDeps {
   store: DashboardStore;
   modal: OverlayController;
@@ -55,6 +66,8 @@ export function createAssetsView(deps: AssetsDeps): ViewHandle {
   let honeytokens: Honeytoken[] = [];
   let integrations: IntegrationEndpoint[] = [];
   let deliveries: WebhookDelivery[] = [];
+  let websites: MonitoredWebsite[] = [];
+  let confirmSiteId = '';
   let loading = true;
   let loadError = '';
 
@@ -411,6 +424,268 @@ export function createAssetsView(deps: AssetsDeps): ViewHandle {
     });
   };
 
+  const openConnectorsModal = async (site: MonitoredWebsite) => {
+    const res = await deps.store.api.getWebsiteConnectors(site.site_id);
+    if (!res.ok) {
+      deps.announce(`Failed to load connectors: ${res.message}`);
+      return;
+    }
+    const keys = Object.keys(res.data.snippets);
+    let activeKey = keys[0] || 'html_script';
+
+    deps.modal.open({
+      kicker: `Website Connector · ${site.site_id}`,
+      title: `${site.name} Snippets`,
+      wide: true,
+      bodyHtml: `
+        <p class="modal-note">
+          Drop the 1-line HTML tripwire into <code>${escHtml(site.origin)}</code> (no secret required),
+          or mount an edge/server decoy middleware using <code>${escHtml(res.data.token_placeholder)}</code>.
+        </p>
+        <div class="soc-card-head" style="margin-bottom:10px">
+          <label class="sr-only" for="ws-conn-sel">Select connector snippet</label>
+          <select id="ws-conn-sel" class="soc-select" data-ws-conn-sel>
+            ${keys
+              .map(
+                (k) =>
+                  `<option value="${escHtml(k)}" ${k === activeKey ? 'selected' : ''}>${escHtml(CONNECTOR_LABELS[k] || k)}</option>`,
+              )
+              .join('')}
+          </select>
+          <button class="pill solid small" type="button" data-ws-conn-copy>Copy Snippet</button>
+        </div>
+        <pre class="soc-lure-pre" style="max-height:320px;overflow:auto" data-ws-conn-pre>${escHtml(res.data.snippets[activeKey] || '')}</pre>
+        <div class="m-actions">
+          <button class="pill ghost-dark small" type="button" data-ws-conn-test>Send Test Trap Event</button>
+          <button class="pill ghost-dark small" type="button" data-ws-conn-close>Close</button>
+        </div>
+        <p class="soc-result-meta" aria-live="polite" data-ws-conn-status></p>
+      `,
+      onMount(body) {
+        const sel = body.querySelector<HTMLSelectElement>('[data-ws-conn-sel]');
+        const pre = body.querySelector<HTMLElement>('[data-ws-conn-pre]');
+        const copyBtn = body.querySelector<HTMLButtonElement>('[data-ws-conn-copy]');
+        const testBtn = body.querySelector<HTMLButtonElement>('[data-ws-conn-test]');
+        const statusEl = body.querySelector<HTMLElement>('[data-ws-conn-status]');
+
+        sel?.addEventListener('change', () => {
+          activeKey = sel.value;
+          if (pre) pre.textContent = res.data.snippets[activeKey] || '';
+          if (copyBtn) copyBtn.textContent = 'Copy Snippet';
+        });
+        copyBtn?.addEventListener('click', async () => {
+          const ok = await copyToClipboard(res.data.snippets[activeKey] || '');
+          copyBtn.textContent = ok ? 'Copied!' : 'Press Ctrl+C';
+          if (statusEl) statusEl.textContent = ok ? `Copied ${CONNECTOR_LABELS[activeKey] || activeKey}.` : '';
+        });
+        testBtn?.addEventListener('click', async () => {
+          testBtn.disabled = true;
+          testBtn.textContent = 'Sending…';
+          const testRes = await deps.store.api.sendWebsiteTestEvent(site.site_id);
+          testBtn.disabled = false;
+          testBtn.textContent = 'Send Test Trap Event';
+          if (!testRes.ok) {
+            if (statusEl) statusEl.textContent = testRes.message;
+            return;
+          }
+          const nowIso = new Date().toISOString();
+          websites = websites.map((w) =>
+            w.site_id === site.site_id ? { ...w, last_event_at: nowIso, connection_status: 'connected' } : w,
+          );
+          renderWebsites();
+          if (statusEl) statusEl.textContent = 'Test trap event accepted and broadcast to live feed.';
+          deps.announce(`Test trap event sent for ${site.name}.`);
+        });
+        body.querySelector('[data-ws-conn-close]')?.addEventListener('click', () => deps.modal.close());
+      },
+    });
+  };
+
+  const renderWebsites = () => {
+    const panel = root?.querySelector<HTMLElement>('[data-as-panel="websites"]');
+    if (!panel) return;
+    if (loading) {
+      panel.innerHTML = skeleton(3);
+      return;
+    }
+    panel.innerHTML = `
+      <div class="soc-card-head" style="margin-bottom:12px">
+        <div>
+          <h2 class="soc-card-title">Connected Websites</h2>
+          <p class="soc-result-meta">Connect any external website in under 2 minutes via an origin-locked tripwire script or edge decoy worker.</p>
+        </div>
+        <button class="pill solid small" type="button" data-as-connect-site>+ Connect Site</button>
+      </div>
+      ${
+        websites.length
+          ? `<div class="soc-table-wrap">
+              <table class="soc-table">
+                <thead>
+                  <tr><th>Website</th><th>Origin</th><th>Status</th><th>Last Event</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                  ${websites
+                    .map(
+                      (w) => `
+                    <tr>
+                      <td>
+                        <strong>${escHtml(w.name)}</strong>
+                        <div class="mono soc-time">${escHtml(w.site_id)}</div>
+                      </td>
+                      <td class="mono">${escHtml(w.origin)}</td>
+                      <td>${badge(
+                        w.connection_status === 'connected' ? 'active' : 'pending',
+                        w.connection_status === 'connected' ? 'Connected' : 'Waiting for first event',
+                      )}</td>
+                      <td class="mono soc-time" title="${escHtml(formatTimestamp(w.last_event_at))}">${escHtml(
+                        w.last_event_at ? formatRelativeAge(w.last_event_at) : '—',
+                      )}</td>
+                      <td>
+                        <div class="soc-inline-actions">
+                          <button class="soc-btn-sm" type="button" data-ws-snippets="${escHtml(w.site_id)}">Snippets</button>
+                          <button class="soc-btn-sm" type="button" data-ws-test="${escHtml(w.site_id)}">Send Test Trap Event</button>
+                          ${
+                            confirmSiteId === w.site_id
+                              ? `<button class="soc-btn-danger" type="button" data-ws-del-confirm="${escHtml(w.site_id)}">Confirm</button>
+                                 <button class="soc-btn-sm" type="button" data-ws-del-cancel>Cancel</button>`
+                              : `<button class="soc-btn-danger" type="button" data-ws-del="${escHtml(w.site_id)}">Remove</button>`
+                          }
+                        </div>
+                      </td>
+                    </tr>`,
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
+          : emptyState('No customer websites connected yet. Click "+ Connect Site" to generate a 1-line tripwire tag.')
+      }
+    `;
+
+    panel.querySelector('[data-as-connect-site]')?.addEventListener('click', () => {
+      deps.modal.open({
+        kicker: 'Website Connector',
+        title: 'Connect External Website',
+        bodyHtml: `
+          <form class="m-form" novalidate data-ws-create-form>
+            <div class="m-field">
+              <label for="site-name">Website Name</label>
+              <input class="m-input" id="site-name" type="text" placeholder="Main Storefront" required />
+            </div>
+            <div class="m-field">
+              <label for="site-origin">Allowed Origin</label>
+              <input class="m-input mono" id="site-origin" type="url" placeholder="https://shop.example.com" required />
+              <p class="soc-result-meta">Exact scheme + host + optional port, no trailing slash or path.</p>
+            </div>
+            <div class="m-field">
+              <label for="site-traps">Decoy Trap Paths (comma-separated, optional)</label>
+              <input class="m-input mono" id="site-traps" type="text" value="${escHtml(DEFAULT_WEBSITE_TRAP_PATHS.join(', '))}" />
+            </div>
+            <p class="m-err" role="alert" data-ws-create-err></p>
+            <div class="m-actions">
+              <button class="pill solid small" type="submit">Register Website</button>
+            </div>
+          </form>
+        `,
+        onMount(body) {
+          body.querySelector<HTMLFormElement>('[data-ws-create-form]')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const nameEl = body.querySelector<HTMLInputElement>('#site-name')!;
+            const originEl = body.querySelector<HTMLInputElement>('#site-origin')!;
+            const trapsEl = body.querySelector<HTMLInputElement>('#site-traps')!;
+            const errEl = body.querySelector<HTMLElement>('[data-ws-create-err]')!;
+
+            const name = nameEl.value.trim();
+            const origin = originEl.value.trim().replace(/\/+$/, '');
+            if (name.length < 2) {
+              errEl.textContent = 'Enter a website display name (at least 2 characters).';
+              nameEl.focus();
+              return;
+            }
+            if (!/^https?:\/\/[^/\s?#]+$/i.test(origin) || origin.includes('*') || origin.toLowerCase() === 'null') {
+              errEl.textContent = 'Enter a valid http(s) origin (e.g. https://shop.example.com) with no path or trailing slash.';
+              originEl.focus();
+              return;
+            }
+            const trapPaths = trapsEl.value
+              .split(',')
+              .map((p) => p.trim())
+              .filter(Boolean);
+
+            const res = await deps.store.api.createWebsite({
+              name,
+              origin,
+              trap_paths: trapPaths.length ? trapPaths : undefined,
+            });
+            if (!res.ok) {
+              errEl.textContent = res.message;
+              return;
+            }
+            websites.unshift(res.data);
+            renderWebsites();
+            deps.announce(`Connected website ${res.data.name}.`);
+            void openConnectorsModal(res.data);
+          });
+        },
+      });
+    });
+
+    panel.querySelectorAll<HTMLButtonElement>('[data-ws-snippets]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const site = websites.find((w) => w.site_id === btn.dataset.wsSnippets);
+        if (site) void openConnectorsModal(site);
+      });
+    });
+
+    panel.querySelectorAll<HTMLButtonElement>('[data-ws-test]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.wsTest || '';
+        const site = websites.find((w) => w.site_id === id);
+        if (!site) return;
+        btn.disabled = true;
+        btn.textContent = 'Sending…';
+        const res = await deps.store.api.sendWebsiteTestEvent(id);
+        if (!res.ok) {
+          btn.disabled = false;
+          btn.textContent = 'Send Test Trap Event';
+          deps.announce(`Test trap failed: ${res.message}`);
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        websites = websites.map((w) =>
+          w.site_id === id ? { ...w, last_event_at: nowIso, connection_status: 'connected' } : w,
+        );
+        renderWebsites();
+        deps.announce(`Test trap event accepted for ${site.name}.`);
+      });
+    });
+
+    panel.querySelectorAll<HTMLButtonElement>('[data-ws-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        confirmSiteId = btn.dataset.wsDel || '';
+        renderWebsites();
+      });
+    });
+    panel.querySelector('[data-ws-del-cancel]')?.addEventListener('click', () => {
+      confirmSiteId = '';
+      renderWebsites();
+    });
+    panel.querySelectorAll<HTMLButtonElement>('[data-ws-del-confirm]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.wsDelConfirm || '';
+        const res = await deps.store.api.deleteWebsite(id);
+        confirmSiteId = '';
+        if (!res.ok) {
+          deps.announce(`Remove failed: ${res.message}`);
+          return;
+        }
+        websites = websites.filter((w) => w.site_id !== id);
+        renderWebsites();
+        deps.announce('Website disconnected.');
+      });
+    });
+  };
+
   const loadAll = async () => {
     if (abortCtrl) abortCtrl.abort();
     abortCtrl = new AbortController();
@@ -420,12 +695,14 @@ export function createAssetsView(deps: AssetsDeps): ViewHandle {
     renderAssets();
     renderHoneytokens();
     renderWebhooks();
+    renderWebsites();
 
-    const [aRes, htRes, intRes, dlvRes] = await Promise.all([
+    const [aRes, htRes, intRes, dlvRes, wsRes] = await Promise.all([
       deps.store.api.listAssets(sig),
       deps.store.api.listHoneytokens(sig),
       deps.store.api.listIntegrations(sig),
       deps.store.api.listWebhookDeliveries(sig),
+      deps.store.api.listWebsites(sig),
     ]);
     if (sig.aborted) return;
     loading = false;
@@ -437,10 +714,12 @@ export function createAssetsView(deps: AssetsDeps): ViewHandle {
     if (htRes.ok) honeytokens = htRes.data;
     if (intRes.ok) integrations = intRes.data;
     if (dlvRes.ok) deliveries = dlvRes.data;
+    if (wsRes.ok) websites = wsRes.data;
 
     renderAssets();
     renderHoneytokens();
     renderWebhooks();
+    renderWebsites();
   };
 
   return {
@@ -459,10 +738,12 @@ export function createAssetsView(deps: AssetsDeps): ViewHandle {
             <button class="soc-tab" type="button" role="tab" id="as-tab-assets" aria-selected="true" aria-controls="as-panel-assets" tabindex="0" data-as-tab="assets">Decoy Assets</button>
             <button class="soc-tab" type="button" role="tab" id="as-tab-tokens" aria-selected="false" aria-controls="as-panel-tokens" tabindex="-1" data-as-tab="tokens">Honeytokens</button>
             <button class="soc-tab" type="button" role="tab" id="as-tab-webhooks" aria-selected="false" aria-controls="as-panel-webhooks" tabindex="-1" data-as-tab="webhooks">HMAC Webhooks</button>
+            <button class="soc-tab" type="button" role="tab" id="as-tab-websites" aria-selected="false" aria-controls="as-panel-websites" tabindex="-1" data-as-tab="websites">Websites</button>
           </div>
           <div role="tabpanel" id="as-panel-assets" aria-labelledby="as-tab-assets" data-as-panel="assets"></div>
           <div role="tabpanel" id="as-panel-tokens" aria-labelledby="as-tab-tokens" data-as-panel="tokens" hidden></div>
           <div role="tabpanel" id="as-panel-webhooks" aria-labelledby="as-tab-webhooks" data-as-panel="webhooks" hidden></div>
+          <div role="tabpanel" id="as-panel-websites" aria-labelledby="as-tab-websites" data-as-panel="websites" hidden></div>
         </section>
       `;
 
@@ -476,6 +757,8 @@ export function createAssetsView(deps: AssetsDeps): ViewHandle {
         honeytokens = [];
         integrations = [];
         deliveries = [];
+        websites = [];
+        confirmSiteId = '';
         void loadAll();
       });
 

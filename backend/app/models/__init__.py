@@ -16,6 +16,7 @@ from backend.app.models.alert import SecurityAlert
 from backend.app.models.rl import RLTenantPolicy, RLDecisionLog, RLExperienceLog
 from backend.app.models.threat_intel import ThreatFeedConfig, BlocklistRule, ThreatFeedToken
 from backend.app.models.workspace_api_key import WorkspaceAPIKey
+from backend.app.models.monitored_website import MonitoredWebsite
 
 __all__ = [
     "Base",
@@ -41,5 +42,6 @@ __all__ = [
     "BlocklistRule",
     "ThreatFeedToken",
     "WorkspaceAPIKey",
+    "MonitoredWebsite",
 ]
 

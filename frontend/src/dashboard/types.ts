@@ -539,3 +539,41 @@ export interface ToastMessage {
   message: string;
   route?: 'overview' | 'intelligence' | 'breadcrumbs' | 'rl' | 'containment' | 'assets';
 }
+
+export interface MonitoredWebsite {
+  id: number;
+  site_id: string;
+  tenant_id: string;
+  name: string;
+  origin: string;
+  trap_paths: string[];
+  is_active: boolean;
+  connection_status: 'connected' | 'waiting';
+  last_event_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface WebsiteCreateInput {
+  name: string;
+  origin: string;
+  trap_paths?: string[];
+}
+
+export interface WebsiteConnectors {
+  site_id: string;
+  tenant_id: string;
+  name: string;
+  origin: string;
+  trap_paths: string[];
+  backend_url: string;
+  token_placeholder: string;
+  snippets: Record<string, string>;
+}
+
+export interface BeaconAccepted {
+  status: string;
+  site_id: string;
+  trap_type: string;
+  persisted: number;
+  event_id?: string | null;
+}

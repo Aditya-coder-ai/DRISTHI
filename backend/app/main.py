@@ -30,7 +30,9 @@ from backend.app.api.routes import (
     rl,
     threat_intel,
     auth,
+    websites,
 )
+from backend.app.core.beacon import BeaconCORSMiddleware
 from backend.app.core.config import resolve_cors_origin_regex, settings, validate_production_security
 from backend.app.core.exceptions import DrishtiException
 from backend.app.core.feed_auth import FeedTokenBoundaryMiddleware
@@ -89,6 +91,10 @@ app.add_middleware(
     ],
 )
 
+# Outermost dynamic per-site origin-locked CORS strictly for /api/v1/beacon/*
+# (Registered after CORSMiddleware so it executes first in Starlette's LIFO stack)
+app.add_middleware(BeaconCORSMiddleware)
+
 
 # Global Exception Handler: Never expose raw database stack traces
 @app.exception_handler(DrishtiException)
@@ -130,6 +136,8 @@ app.include_router(ingest_tokens.router, prefix="/api/v1", tags=["Ingest Tokens 
 app.include_router(rl.router, prefix="/api/v1", tags=["RL Adaptive Deception"])
 app.include_router(threat_intel.router, prefix="/api/v1", tags=["Threat Intel Blocklist Feed"])
 app.include_router(auth.router, prefix="/api/v1", tags=["Workspace Auth & API Keys"])
+app.include_router(websites.router, prefix="/api/v1", tags=["Website Connector"])
+app.include_router(websites.sdk_router, tags=["Website Tripwire SDK"])
 app.include_router(websocket.router, tags=["WebSockets"])
 
 

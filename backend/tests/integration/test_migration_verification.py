@@ -505,3 +505,74 @@ def test_0018_workspace_api_keys_migration_and_cascade():
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
+
+def test_0019_monitored_websites_migration_and_cascade():
+    """Verify 0019 creates monitored_websites with FK cascade, unique site_id, and downgrades cleanly."""
+    temp_dir = tempfile.mkdtemp()
+    db_path = Path(temp_dir) / "websites_0019_test.db"
+    db_url = f"sqlite:///{db_path}"
+
+    backend_dir = Path(__file__).resolve().parent.parent.parent
+    project_root = backend_dir.parent
+    alembic_cfg = Config(str(project_root / "alembic.ini"))
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+
+    try:
+        command.upgrade(alembic_cfg, "head")
+        engine = create_engine(db_url)
+
+        with engine.connect() as conn:
+            tables = set(inspect(conn).get_table_names())
+            assert "monitored_websites" in tables
+
+            cols = {c["name"] for c in inspect(conn).get_columns("monitored_websites")}
+            assert {
+                "id",
+                "site_id",
+                "tenant_id",
+                "name",
+                "origin",
+                "trap_paths_json",
+                "is_active",
+                "last_event_at",
+                "created_at",
+            }.issubset(cols)
+
+            fks = inspect(conn).get_foreign_keys("monitored_websites")
+            tenant_fk = next((fk for fk in fks if fk.get("constrained_columns") == ["tenant_id"]), None)
+            assert tenant_fk is not None
+            assert tenant_fk.get("referred_table") == "tenants"
+            assert (tenant_fk.get("options") or {}).get("ondelete", "").upper() == "CASCADE"
+
+        with engine.begin() as conn:
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+            conn.execute(
+                text(
+                    "INSERT INTO tenants (tenant_id, name, is_active) "
+                    "VALUES ('tenant-ws0019', 'Website Migration Tenant', TRUE)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO monitored_websites (site_id, tenant_id, name, origin, trap_paths_json, is_active) "
+                    "VALUES ('drishti_site_000000000000000000000019', 'tenant-ws0019', 'Shop', 'https://shop.example.com', '[\"/.env\"]', TRUE)"
+                )
+            )
+            assert conn.execute(text("SELECT COUNT(*) FROM monitored_websites WHERE tenant_id='tenant-ws0019'")).scalar() == 1
+            conn.execute(text("DELETE FROM tenants WHERE tenant_id = 'tenant-ws0019'"))
+            assert conn.execute(text("SELECT COUNT(*) FROM monitored_websites WHERE tenant_id='tenant-ws0019'")).scalar() == 0
+
+        engine.dispose()
+        command.downgrade(alembic_cfg, "0018_workspace_api_keys")
+        with engine.connect() as conn:
+            assert "monitored_websites" not in set(inspect(conn).get_table_names())
+
+        engine.dispose()
+        command.upgrade(alembic_cfg, "head")
+        with engine.connect() as conn:
+            assert "monitored_websites" in set(inspect(conn).get_table_names())
+        engine.dispose()
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+

@@ -41,6 +41,7 @@ import type {
   IntegrationEndpoint,
   MintedTokenResult,
   MitreMatrix,
+  MonitoredWebsite,
   PaginatedAlerts,
   PersonaBundleResult,
   RLDecision,
@@ -49,6 +50,9 @@ import type {
   SecurityAlert,
   ThreatOverview,
   WebhookDelivery,
+  BeaconAccepted,
+  WebsiteConnectors,
+  WebsiteCreateInput,
 } from './types';
 import { normalizeServiceLabel } from './ui';
 
@@ -1201,5 +1205,92 @@ export class DashboardApiClient {
       `/api/intelligence/attackers/${encodeURIComponent(attackerId)}/timeline`,
       { signal, skipAuthDrop: true },
     );
+  }
+
+  async listWebsites(signal?: AbortSignal): Promise<ApiOutcome<MonitoredWebsite[]>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = await this.ctx.ensureDemoState();
+      return {
+        ok: true,
+        data: demo.websites.map((w) => ({ ...w, trap_paths: [...w.trap_paths] })),
+      };
+    }
+    return this.request<MonitoredWebsite[]>('/api/v1/websites', { signal });
+  }
+
+  async createWebsite(input: WebsiteCreateInput): Promise<ApiOutcome<MonitoredWebsite>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = await this.ctx.ensureDemoState();
+      const randHex = Array.from({ length: 24 }, (_, i) => ((Date.now() + i * 17) % 16).toString(16)).join('');
+      const site: MonitoredWebsite = {
+        id: demo.websites.length + 1,
+        site_id: `drishti_site_${randHex}`,
+        tenant_id: this.ctx.getTenantId(),
+        name: input.name,
+        origin: input.origin,
+        trap_paths: input.trap_paths?.length
+          ? [...input.trap_paths]
+          : ['/.env', '/wp-login.php', '/admin/backup', '/api/internal/debug'],
+        is_active: true,
+        connection_status: 'waiting',
+        last_event_at: null,
+        created_at: new Date().toISOString(),
+      };
+      demo.websites.unshift(site);
+      return { ok: true, data: { ...site, trap_paths: [...site.trap_paths] } };
+    }
+    return this.request<MonitoredWebsite>('/api/v1/websites', {
+      method: 'POST',
+      body: input,
+    });
+  }
+
+  async deleteWebsite(siteId: string): Promise<ApiOutcome<{ status: string; site_id: string; action: string }>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = await this.ctx.ensureDemoState();
+      demo.websites = demo.websites.filter((w) => w.site_id !== siteId);
+      return { ok: true, data: { status: 'success', site_id: siteId, action: 'deleted' } };
+    }
+    return this.request<{ status: string; site_id: string; action: string }>(
+      `/api/v1/websites/${encodeURIComponent(siteId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async getWebsiteConnectors(siteId: string, signal?: AbortSignal): Promise<ApiOutcome<WebsiteConnectors>> {
+    if (this.ctx.getMode() === 'demo') {
+      const [{ buildDemoWebsiteConnectors }, demo] = await Promise.all([this.loadDemoMod(), this.ctx.ensureDemoState()]);
+      const site = demo.websites.find((w) => w.site_id === siteId);
+      if (!site) {
+        return { ok: false, status: 404, kind: 'not_found', message: 'Website not found.' };
+      }
+      return { ok: true, data: buildDemoWebsiteConnectors(site) };
+    }
+    return this.request<WebsiteConnectors>(`/api/v1/websites/${encodeURIComponent(siteId)}/connectors`, { signal });
+  }
+
+  async sendWebsiteTestEvent(siteId: string): Promise<ApiOutcome<BeaconAccepted>> {
+    if (this.ctx.getMode() === 'demo') {
+      const demo = await this.ctx.ensureDemoState();
+      const site = demo.websites.find((w) => w.site_id === siteId);
+      if (!site) {
+        return { ok: false, status: 404, kind: 'not_found', message: 'Website not found.' };
+      }
+      site.last_event_at = new Date().toISOString();
+      site.connection_status = 'connected';
+      return {
+        ok: true,
+        data: {
+          status: 'accepted',
+          site_id: site.site_id,
+          trap_type: 'test_trap',
+          persisted: 1,
+          event_id: `demo-evt-${Date.now()}`,
+        },
+      };
+    }
+    return this.request<BeaconAccepted>(`/api/v1/websites/${encodeURIComponent(siteId)}/test-event`, {
+      method: 'POST',
+    });
   }
 }

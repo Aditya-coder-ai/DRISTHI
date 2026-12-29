@@ -29,6 +29,8 @@ PUBLIC_ROUTE_ALLOWLIST = {
     ("GET", "/docs"),
     ("GET", "/redoc"),
     ("GET", "/docs/oauth2-redirect"),
+    ("POST", "/api/v1/beacon/{site_id}"),
+    ("GET", "/sdk/v1/drishti-trap.js"),
 }
 
 AUTH_DEPENDENCIES = {
