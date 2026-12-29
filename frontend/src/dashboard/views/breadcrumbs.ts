@@ -6,6 +6,7 @@
  */
 
 import { copyToClipboard, escHtml } from '../../utils/dom';
+import { mountThreatGraph, type ThreatGraphHandle } from '../../features/threat-graph';
 import { buildLureArtifactPreview } from '../constants';
 import type { ViewHandle } from '../router';
 import type { DashboardStore } from '../store';
@@ -77,7 +78,8 @@ export function createBreadcrumbsView(deps: BreadcrumbsDeps): ViewHandle {
   let graph: BreadcrumbGraph | null = null;
   let honeytokens: Honeytoken[] = [];
   let selectedEdgeId = '';
-  let viewMode: 'graph' | 'list' = 'graph';
+  let viewMode: 'threat' | 'graph' | 'list' = 'threat';
+  let threatHandle: ThreatGraphHandle | null = null;
   let loadError = '';
   let loading = true;
   let confirmRevoke = false;
@@ -412,14 +414,30 @@ export function createBreadcrumbsView(deps: BreadcrumbsDeps): ViewHandle {
   };
 
   const syncViewMode = () => {
+    const threatPanel = root?.querySelector<HTMLElement>('[data-bc-threat-panel]');
+    const bcGrid = root?.querySelector<HTMLElement>('[data-bc-grid]');
     const graphPanel = root?.querySelector<HTMLElement>('[data-bc-graph-panel]');
     const listPanel = root?.querySelector<HTMLElement>('[data-bc-list-panel]');
+    const threatBtn = root?.querySelector<HTMLButtonElement>('[data-bc-mode="threat"]');
     const graphBtn = root?.querySelector<HTMLButtonElement>('[data-bc-mode="graph"]');
     const listBtn = root?.querySelector<HTMLButtonElement>('[data-bc-mode="list"]');
+
+    const isThreat = viewMode === 'threat';
+    if (threatPanel) threatPanel.hidden = !isThreat;
+    if (bcGrid) bcGrid.hidden = isThreat;
     if (graphPanel) graphPanel.hidden = viewMode !== 'graph';
     if (listPanel) listPanel.hidden = viewMode !== 'list';
+
+    threatBtn?.setAttribute('aria-pressed', String(isThreat));
     graphBtn?.setAttribute('aria-pressed', String(viewMode === 'graph'));
     listBtn?.setAttribute('aria-pressed', String(viewMode === 'list'));
+
+    if (isThreat) {
+      const threatMount = root?.querySelector<HTMLElement>('[data-bc-threat-mount]');
+      if (threatMount && !threatHandle) {
+        threatHandle = mountThreatGraph(threatMount, { store: deps.store, announce: deps.announce });
+      }
+    }
   };
 
   const openCreateModal = () => {
@@ -563,13 +581,17 @@ export function createBreadcrumbsView(deps: BreadcrumbsDeps): ViewHandle {
           'Directed graph linking decoy services via planted honeytoken artifacts. Active links pulse when traversed.',
           `
             <div class="soc-pill-group" role="group" aria-label="Graph display mode">
-              <button class="soc-filter-btn" type="button" data-bc-mode="graph" aria-pressed="true">Graph View</button>
+              <button class="soc-filter-btn" type="button" data-bc-mode="threat" aria-pressed="true">Threat Graph</button>
+              <button class="soc-filter-btn" type="button" data-bc-mode="graph" aria-pressed="false">Breadcrumb Links</button>
               <button class="soc-filter-btn" type="button" data-bc-mode="list" aria-pressed="false">List View</button>
             </div>
             <button class="pill solid small" type="button" data-bc-create>+ Create Link</button>
           `,
         )}
-        <section class="soc-graph-grid">
+        <section data-bc-threat-panel>
+          <div data-bc-threat-mount></div>
+        </section>
+        <section class="soc-graph-grid" data-bc-grid hidden>
           <div class="soc-card">
             <div data-bc-graph-panel>
               <div class="soc-graph-toolbar" style="margin-bottom:10px">
@@ -593,7 +615,7 @@ export function createBreadcrumbsView(deps: BreadcrumbsDeps): ViewHandle {
       root.querySelector('[data-bc-create]')?.addEventListener('click', openCreateModal);
       root.querySelectorAll<HTMLButtonElement>('[data-bc-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          viewMode = (btn.dataset.bcMode as 'graph' | 'list') || 'graph';
+          viewMode = (btn.dataset.bcMode as 'threat' | 'graph' | 'list') || 'threat';
           syncViewMode();
         });
       });
@@ -621,6 +643,8 @@ export function createBreadcrumbsView(deps: BreadcrumbsDeps): ViewHandle {
         abortCtrl.abort();
         abortCtrl = null;
       }
+      threatHandle?.unmount();
+      threatHandle = null;
       unsubReset?.();
       unsubReset = null;
       deps.modal.close();
