@@ -13,7 +13,7 @@ os.environ.setdefault("DISABLE_SQLALCHEMY_CEXT", "1")
 from alembic import context
 from sqlalchemy import engine_from_config, pool, text
 
-from backend.app.core.config import settings
+from backend.app.core.config import normalize_database_url, settings
 from backend.app.database.base import Base
 import backend.app.models  # load all models
 
@@ -30,9 +30,9 @@ def get_migration_url() -> str:
     """Resolve Alembic target URL: explicit config override -> DATABASE_URL env -> settings."""
     configured = (config.get_main_option("sqlalchemy.url") or "").strip()
     if configured:
-        return configured
+        return normalize_database_url(configured)
     env_url = (os.environ.get("DATABASE_URL") or "").strip()
-    return env_url or settings.DATABASE_URL
+    return normalize_database_url(env_url or settings.DATABASE_URL)
 
 
 def run_migrations_offline() -> None:

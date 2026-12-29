@@ -4,13 +4,13 @@ from pathlib import Path
 from typing import Generator
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
-from backend.app.core.config import settings
+from backend.app.core.config import normalize_database_url, settings
 from backend.app.core.logging import logger
 from backend.app.database.base import Base
 
 
 def get_engine():
-    db_url = settings.DATABASE_URL
+    db_url = normalize_database_url(settings.DATABASE_URL)
     connect_args = {}
 
     if db_url.startswith("sqlite"):

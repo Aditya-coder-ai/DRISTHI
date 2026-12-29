@@ -31,7 +31,7 @@ from backend.app.api.routes import (
     threat_intel,
     auth,
 )
-from backend.app.core.config import settings, validate_production_security
+from backend.app.core.config import resolve_cors_origin_regex, settings, validate_production_security
 from backend.app.core.exceptions import DrishtiException
 from backend.app.core.feed_auth import FeedTokenBoundaryMiddleware
 from backend.app.core.ingest_auth import IngestTokenBoundaryMiddleware
@@ -74,9 +74,19 @@ app.add_middleware(FeedTokenBoundaryMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
+    allow_origin_regex=resolve_cors_origin_regex(),
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-API-Key",
+        "X-Tenant-ID",
+        "X-Drishti-Ingest-Token",
+        "X-Drishti-Feed-Token",
+        "If-None-Match",
+        "Accept",
+    ],
 )
 
 

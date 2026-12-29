@@ -2237,3 +2237,49 @@ function makeRichOverlay() {
   }
 }
 
+// 33. Render bare hostname in VITE_API_BASE_URL prepends https:// and derives wss:// without breaking localhost/static guard
+{
+  const bundleWithEnv = (envObj) => {
+    const out = esbuild.buildSync({
+      entryPoints: [resolveFromFrontend('frontend/src/lib/bridgeCore.ts')],
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      write: false,
+      define: {
+        'import.meta.env': JSON.stringify(envObj),
+        __DRISHTI_PROXY_HOST__: JSON.stringify('localhost:8000'),
+      },
+    });
+    return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
+  };
+
+  makeEnv({ hostname: 'drishti-web.onrender.com', protocol: 'https:', host: 'drishti-web.onrender.com' });
+  const renderMod = await bundleWithEnv({ VITE_API_BASE_URL: 'drishti-api.onrender.com/' });
+  const cfg = renderMod.resolveBackendConfig('tenant-apex-001');
+  assert.equal(cfg.shouldProbe, true);
+  assert.equal(cfg.apiBase, 'https://drishti-api.onrender.com');
+  assert.equal(cfg.wsBase, 'wss://drishti-api.onrender.com');
+  assert.equal(cfg.hostLabel, 'drishti-api.onrender.com');
+
+  const httpMod = await bundleWithEnv({ VITE_API_BASE_URL: 'http://localhost:8000' });
+  const httpCfg = httpMod.resolveBackendConfig('tenant-apex-001');
+  assert.equal(httpCfg.apiBase, 'http://localhost:8000');
+  assert.equal(httpCfg.wsBase, 'ws://localhost:8000');
+
+  assert.equal(renderMod.normalizeApiBaseUrl(''), '');
+  assert.equal(renderMod.normalizeApiBaseUrl('drishti-api.onrender.com'), 'https://drishti-api.onrender.com');
+  assert.equal(renderMod.normalizeApiBaseUrl('drishti-api.onrender.com:8443/'), 'https://drishti-api.onrender.com:8443');
+  const badMod = await bundleWithEnv({ VITE_API_BASE_URL: 'javascript:alert(1)' });
+  assert.equal(badMod.resolveBackendConfig('tenant-apex-001').shouldProbe, false);
+
+  const emptyMod = await bundleWithEnv({});
+  assert.equal(emptyMod.resolveBackendConfig('tenant-apex-001').shouldProbe, false, 'Empty VITE_API_BASE_URL off localhost must stay in static-host DEMO guard');
+  makeEnv({ hostname: 'localhost', protocol: 'http:', host: '127.0.0.1:5173' });
+  const localEmptyCfg = emptyMod.resolveBackendConfig('tenant-apex-001');
+  assert.equal(localEmptyCfg.shouldProbe, true);
+  assert.equal(localEmptyCfg.apiBase, '');
+  assert.equal(localEmptyCfg.wsBase, 'ws://127.0.0.1:5173');
+  console.log('PASS 33: Bare Render host normalizes to https:// and wss:// while preserving localhost & static-host guard');
+}
+

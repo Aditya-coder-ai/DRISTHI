@@ -103,8 +103,19 @@ export function resolveProxyHost(): string {
   }
 }
 
+export function normalizeApiBaseUrl(raw: string): string {
+  const cleaned = (raw || '').trim().replace(/\/+$/, '');
+  if (!cleaned) return '';
+  if (cleaned.includes('://')) return cleaned;
+  // Reject non-http(s) URI schemes (e.g. javascript:, ftp:) while allowing bare host:port
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(?:\/|$))/.test(cleaned)) {
+    return cleaned;
+  }
+  return `https://${cleaned}`;
+}
+
 export function resolveBackendConfig(tenantOverride?: string): ResolvedBackendConfig {
-  const rawApiBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  const rawApiBase = normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL || '');
   const sessionTenant = (tenantOverride || '').trim() || safeSessionGet(SESSION_TENANT_KEYS);
   const tenantId = sessionTenant || getDefaultTenantId();
 
