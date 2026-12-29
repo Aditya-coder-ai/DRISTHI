@@ -27,6 +27,10 @@ class BackendSettings(BaseSettings):
         f"sqlite:///{PROJECT_ROOT / 'var' / 'data' / 'drishti_central.db'}"
     )
 
+    # Environment mode: development, staging, production
+    DRISHTI_ENV: str = os.getenv("DRISHTI_ENV", "")
+    ENV: str = os.getenv("ENV", "")
+
     # Authentication Secret for Ingestion (Shared with Person 1's collector)
     BACKEND_API_KEY: Optional[str] = os.getenv("BACKEND_API_KEY", "")
 
@@ -105,3 +109,27 @@ class BackendSettings(BaseSettings):
 
 
 settings = BackendSettings()
+
+_BACKEND_API_KEY_PLACEHOLDERS = {
+    "your_backend_api_key",
+    "changeme",
+    "replace_me",
+    "placeholder",
+}
+
+
+def validate_production_security() -> None:
+    """Refuses to start in production when BACKEND_API_KEY is missing, blank, or a template placeholder."""
+    drishti_env = (os.getenv("DRISHTI_ENV") or settings.DRISHTI_ENV or "").strip().lower()
+    generic_env = (os.getenv("ENV") or settings.ENV or "").strip().lower()
+    if drishti_env != "production" and generic_env != "production":
+        return
+
+    raw_key = settings.BACKEND_API_KEY if isinstance(settings.BACKEND_API_KEY, str) else ""
+    cleaned_key = raw_key.strip()
+    if not cleaned_key or cleaned_key.lower() in _BACKEND_API_KEY_PLACEHOLDERS:
+        raise RuntimeError(
+            "Refusing to start DRISHTI in production without a valid BACKEND_API_KEY. "
+            "Set a strong non-placeholder BACKEND_API_KEY environment variable when "
+            "DRISHTI_ENV=production or ENV=production."
+        )

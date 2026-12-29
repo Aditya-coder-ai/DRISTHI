@@ -31,7 +31,7 @@ from backend.app.api.routes import (
     threat_intel,
     auth,
 )
-from backend.app.core.config import settings
+from backend.app.core.config import settings, validate_production_security
 from backend.app.core.exceptions import DrishtiException
 from backend.app.core.feed_auth import FeedTokenBoundaryMiddleware
 from backend.app.core.ingest_auth import IngestTokenBoundaryMiddleware
@@ -41,6 +41,9 @@ from backend.app.database.connection import init_db
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Fail closed in production if BACKEND_API_KEY is missing, blank, or a placeholder
+    validate_production_security()
+
     # Startup: Initialize tables if not already created
     logger.info("Starting up %s v%s...", settings.PROJECT_NAME, settings.VERSION)
     try:

@@ -247,6 +247,7 @@ export class LiveBridge {
   private heartbeatTimer = 0;
   private statsTimer = 0;
   private activeAbort: AbortController | null = null;
+  private pendingStats: LiveStatsPayload | null = null;
   private recentSeeded = false;
 
   constructor(callbacks: LiveBridgeCallbacks = {}) {
@@ -421,6 +422,7 @@ export class LiveBridge {
     this.abortInFlight();
     this.closeSocket();
     this.wsApiKey = '';
+    this.pendingStats = null;
     this.recentSeeded = false;
     this.reconnectAttempts = 0;
     this.cfg = resolveBackendConfig(candidate?.tenantId);
@@ -451,6 +453,7 @@ export class LiveBridge {
     this.abortInFlight();
     this.closeSocket();
     this.wsApiKey = '';
+    this.pendingStats = null;
     this.recentSeeded = false;
     this.reconnectAttempts = 0;
     this.cfg = resolveConfig();
@@ -466,6 +469,7 @@ export class LiveBridge {
     this.abortInFlight();
     this.closeSocket();
     this.wsApiKey = '';
+    this.pendingStats = null;
   }
 
   private emitState(mode: BridgeMode, force = false): void {
@@ -701,6 +705,25 @@ export class LiveBridge {
       };
     }
 
+    if (!activeKey) {
+      this.fallbackToDemo();
+      if (hasCandidate) {
+        clearStoredApiKey();
+        return {
+          status: 'auth_error',
+          hostLabel: this.cfg.hostLabel,
+          tenantId: targetTenant,
+          httpStatus: 401,
+        };
+      }
+      return {
+        status: 'unreachable',
+        hostLabel: this.cfg.hostLabel,
+        tenantId: targetTenant,
+        staticHost: false,
+      };
+    }
+
     const verifyResult = await this.verifyAuth(activeKey, targetTenant);
     if (this.stopped || this.manualDemo || runId !== this.bootRunId) {
       return {
@@ -766,11 +789,9 @@ export class LiveBridge {
     }
 
     const { stats } = statsResult;
+    // Remain in DEMO mode until /ws/events completes first-message auth and returns auth_ok
+    this.pendingStats = stats;
     this.reconnectAttempts = 0;
-    this.emitState('live', true);
-    this.callbacks.onStats?.(stats);
-    this.seedRecentEvents(stats.recent_events);
-    this.startStatsRefresh();
     this.connectSocket(activeKey);
     return {
       status: 'connected',
@@ -895,8 +916,12 @@ export class LiveBridge {
           }
           this.wsAuthed = true;
           this.reconnectAttempts = 0;
-          if (this.state.mode !== 'live') {
-            this.emitState('live');
+          this.emitState('live', true);
+          if (this.pendingStats) {
+            const stats = this.pendingStats;
+            this.pendingStats = null;
+            this.callbacks.onStats?.(stats);
+            this.seedRecentEvents(stats.recent_events);
           }
           this.startHeartbeat();
           this.startStatsRefresh();
@@ -954,6 +979,7 @@ export class LiveBridge {
     this.clearTimers();
     this.closeSocket();
     this.wsApiKey = '';
+    this.pendingStats = null;
     this.recentSeeded = false;
     this.emitState('demo');
   }

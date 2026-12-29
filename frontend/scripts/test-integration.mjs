@@ -186,19 +186,24 @@ const jsonRes = (body, status = 200) => ({
     return jsonRes({ total_events: 42, active_sessions: 3, recent_events: [] });
   };
   const eventsSeen = [];
+  const statsSeen = [];
   const bridge = new LiveBridge({
+    onStats: (s) => statsSeen.push(s),
     onLiveEvent: (row, inc) => eventsSeen.push({ row, inc }),
   });
   bridge.start();
   await flush();
-  assert.equal(bridge.getState().mode, 'live');
+  assert.equal(bridge.getState().mode, 'demo', 'Must remain in DEMO until WS auth_ok is received');
+  assert.equal(statsSeen.length, 0, 'Must defer live stats hydration until WS auth_ok');
   assert.equal(receivedHeaders[1]['X-Tenant-ID'], 'tenant-apex-001');
   assert.equal(receivedHeaders[1]['X-API-Key'], 'session-demo-token');
   assert.equal(receivedHeaders[2]['X-Tenant-ID'], 'tenant-apex-001');
   assert.equal(receivedHeaders[2]['X-API-Key'], 'session-demo-token');
   const sock = env.createdSockets[0];
+  assert.ok(!sock.url.includes('session-demo-token') && !sock.url.includes('api_key='), 'API key must never appear in WS URL');
   sock.readyState = 1;
   sock.onopen();
+  assert.equal(bridge.getState().mode, 'demo', 'Must remain in DEMO after ws.onopen before auth_ok');
   assert.deepEqual(JSON.parse(sock.sent[0]), {
     type: 'auth',
     api_key: 'session-demo-token',
@@ -213,6 +218,9 @@ const jsonRes = (body, status = 200) => ({
   });
   assert.equal(eventsSeen.length, 0);
   sock.onmessage({ data: JSON.stringify({ type: 'auth_ok', tenant_id: 'tenant-apex-001' }) });
+  assert.equal(bridge.getState().mode, 'live', 'Must transition to LIVE only after auth_ok');
+  assert.equal(statsSeen.length, 1);
+  assert.equal(statsSeen[0].total_events, 42);
   sock.onmessage({ data: 'pong' });
   sock.onmessage({
     data: JSON.stringify({
@@ -287,6 +295,11 @@ const jsonRes = (body, status = 200) => ({
   assert.equal(liveRes.status, 'connected');
   assert.equal(liveRes.tenantId, 'acme-lab');
   assert.equal(liveRes.totalEvents, 17);
+  assert.equal(bridge.getState().mode, 'demo', 'Must wait for WS auth_ok before reporting live mode');
+  const sock7 = env.createdSockets[0];
+  sock7.readyState = 1;
+  sock7.onopen();
+  sock7.onmessage({ data: JSON.stringify({ type: 'auth_ok', tenant_id: 'acme-lab' }) });
   assert.equal(bridge.getState().mode, 'live');
   assert.equal(getStoredSessionMeta().hasApiKey, true);
 
@@ -783,7 +796,7 @@ const jsonRes = (body, status = 200) => ({
 
 // 14. LiveBridge.restart() rejects invalid X-API-Key via /api/v1/auth/verify (no redundant /snippets probe)
 {
-  makeEnv({ session: { drishti_api_key: 'bad-demo-key', drishti_tenant_id: 'tenant-apex-001' } });
+  const env = makeEnv({ session: { drishti_api_key: 'bad-demo-key', drishti_tenant_id: 'tenant-apex-001' } });
   const calledUrls = [];
   globalThis.fetch = async (url, init) => {
     calledUrls.push(url);
@@ -815,6 +828,11 @@ const jsonRes = (body, status = 200) => ({
   const goodRes = await bridge.restart();
   assert.equal(goodRes.status, 'connected');
   assert.equal(goodRes.mode, undefined);
+  assert.equal(bridge.getState().mode, 'demo', 'Must remain in DEMO until WS auth_ok');
+  const sock14 = env.createdSockets[0];
+  sock14.readyState = 1;
+  sock14.onopen();
+  sock14.onmessage({ data: JSON.stringify({ type: 'auth_ok', tenant_id: 'tenant-apex-001' }) });
   assert.equal(bridge.getState().mode, 'live');
   assert.ok(
     !calledUrls.some((u) => u.includes('/api/v1/threat-intel/snippets')),
@@ -2136,6 +2154,84 @@ function makeRichOverlay() {
 
     guard.assertClean('Test 31');
     console.log('PASS 31: WS 4401/4403 clears key, halts reconnect loops, falls back to DEMO, and unreachable restart never stores key');
+  } finally {
+    guard.restore();
+  }
+}
+
+// 32. LiveBridge skips /ws/events without API key, rejects blank candidate key, and preserves tenant switching
+{
+  const guard = createConsoleErrorGuard();
+  try {
+    // 32a. Missing API key on start() with healthy backend skips auth/verify, stats, and /ws/events
+    const envNoKey = makeEnv();
+    globalThis.fetch = async (url) => {
+      envNoKey.calls.fetch.push(url);
+      if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+      return jsonRes({ detail: 'should not be called' }, 401);
+    };
+    const bridgeNoKey = new LiveBridge();
+    bridgeNoKey.start();
+    await flush();
+    assert.equal(bridgeNoKey.getState().mode, 'demo');
+    assert.equal(envNoKey.calls.ws.length, 0, 'Must NOT open /ws/events when no API key is in sessionStorage');
+    assert.equal(
+      envNoKey.calls.fetch.some((u) => u.includes('/api/v1/auth/verify') || u.includes('/api/dashboard/stats')),
+      false,
+      'Must NOT send auth/verify or stats requests when no API key is stored',
+    );
+    const activeTimers = envNoKey.timers.filter((t) => t.active);
+    assert.equal(activeTimers.length, 0, 'Must NOT schedule retry/heartbeat/stats timers without API key');
+
+    // 32b. Blank candidate key via restart() returns 401 auth_error without opening /ws/events
+    const blankRes = await bridgeNoKey.restart({ tenantId: 'tenant-apex-001', apiKey: '' });
+    assert.equal(blankRes.status, 'auth_error');
+    assert.equal(blankRes.httpStatus, 401);
+    assert.equal(envNoKey.calls.ws.length, 0);
+    bridgeNoKey.stop();
+
+    // 32c. Tenant switching closes old socket, resets pending stats, and re-authenticates new tenant
+    const envSwitch = makeEnv();
+    globalThis.fetch = async (url, init) => {
+      if (url.endsWith('/api/health')) return jsonRes({ status: 'healthy', database: 'connected' });
+      if (url.includes('/api/v1/auth/verify')) {
+        return jsonRes({ valid: true, tenant_id: init?.headers?.['X-Tenant-ID'], key_prefix: 'drishti_live_sw' });
+      }
+      return jsonRes({ total_events: 9, active_sessions: 1, recent_events: [] });
+    };
+    const bridgeSw = new LiveBridge();
+    await bridgeSw.restart({ tenantId: 'tenant-alpha', apiKey: 'alpha-key' });
+    const sockAlpha = envSwitch.createdSockets[0];
+    let alphaClosed = false;
+    sockAlpha.close = () => { alphaClosed = true; sockAlpha.readyState = 3; };
+    sockAlpha.readyState = 1;
+    sockAlpha.onopen();
+    assert.deepEqual(JSON.parse(sockAlpha.sent[0]), {
+      type: 'auth',
+      api_key: 'alpha-key',
+      tenant_id: 'tenant-alpha',
+    });
+
+    await bridgeSw.restart({ tenantId: 'tenant-beta', apiKey: 'beta-key' });
+    assert.equal(alphaClosed, true, 'Switching tenant must close prior WebSocket');
+    assert.equal(bridgeSw.getState().mode, 'demo', 'Must wait for new tenant auth_ok before LIVE');
+    const sockBeta = envSwitch.createdSockets[1];
+    assert.ok(sockBeta.url.includes('tenant_id=tenant-beta'));
+    assert.ok(!sockBeta.url.includes('beta-key'), 'API key must never appear in WS URL');
+    sockBeta.readyState = 1;
+    sockBeta.onopen();
+    assert.deepEqual(JSON.parse(sockBeta.sent[0]), {
+      type: 'auth',
+      api_key: 'beta-key',
+      tenant_id: 'tenant-beta',
+    });
+    sockBeta.onmessage({ data: JSON.stringify({ type: 'auth_ok', tenant_id: 'tenant-beta' }) });
+    assert.equal(bridgeSw.getState().mode, 'live');
+    assert.equal(bridgeSw.getState().tenantId, 'tenant-beta');
+    bridgeSw.stop();
+
+    guard.assertClean('Test 32');
+    console.log('PASS 32: Missing key skips /ws/events in DEMO, blank candidate returns 401, and tenant switch re-auths cleanly');
   } finally {
     guard.restore();
   }
