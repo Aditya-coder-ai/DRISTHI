@@ -2,6 +2,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+import { prerenderLandingPlugin } from './scripts/prerenderLanding.mjs';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -141,7 +142,7 @@ function dashboardRewritePlugin(): Plugin {
 
 export default defineConfig({
   base: './',
-  plugins: [dashboardRewritePlugin(), quietOfflineProxyPlugin()],
+  plugins: [prerenderLandingPlugin(), dashboardRewritePlugin(), quietOfflineProxyPlugin()],
   define: {
     __DRISHTI_PROXY_HOST__: JSON.stringify(proxyHost),
   },

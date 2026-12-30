@@ -35,21 +35,17 @@
   <link rel="preconnect" href="https://www.draftly.space" crossorigin />
   <link
     rel="preload"
-    as="image"
-    href="https://www.draftly.space/preset-sites/wingspan/media/pixel-bird.jpg"
-  />
-  <link
-    rel="preload"
     as="style"
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Instrument+Serif:ital@1&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=JetBrains+Mono:wght@400..600&family=Instrument+Serif:ital@1&display=swap"
     onload="this.onload=null;this.rel='stylesheet'"
   />
   <noscript>
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Instrument+Serif:ital@1&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=JetBrains+Mono:wght@400..600&family=Instrument+Serif:ital@1&display=swap"
       rel="stylesheet"
     />
   </noscript>
+  <!-- @prerender:critical-css -->
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -67,7 +63,13 @@
   <main id="main">
     <!-- HERO -->
     <section class="hero" id="top" aria-label="DRISHTI overview">
-      <div class="stage-slot" data-slot="hero" aria-hidden="true"></div>
+      <div
+        class="stage-slot"
+        data-slot="hero"
+        data-video-src="<!-- @prerender:hero-video-src -->"
+        data-poster-src="<!-- @prerender:hero-poster-src -->"
+        aria-hidden="true"
+      ><!-- @prerender:hero-slot --></div>
       <div class="hero-scrim" aria-hidden="true"></div>
       <div class="giant" aria-hidden="true">
         <span class="outline">DRISHTI</span>
@@ -81,10 +83,10 @@
 
       <header class="nav" data-intro="nav">
         <a class="logo" href="#top" aria-label="DRISHTI home">
-          <span class="glyph" data-glyph="22"></span>
+          <span class="glyph" data-glyph="22"><!-- @prerender:glyph --></span>
           <span class="wordmark" data-brand-name>DRISHTI</span>
         </a>
-        <nav class="nav-links" aria-label="Primary" data-nav-links></nav>
+        <nav class="nav-links" aria-label="Primary" data-nav-links><!-- @prerender:nav-links --></nav>
         <div class="nav-right">
           <button class="nav-signin" type="button" data-open-modal="signin">Sign in</button>
           <button class="pill solid small" type="button" data-open-modal="deploy">Deploy a decoy</button>
@@ -102,7 +104,7 @@
       </header>
 
       <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile" hidden data-mobile-nav>
-        <div class="mobile-nav-links" data-mobile-nav-links></div>
+        <div class="mobile-nav-links" data-mobile-nav-links><!-- @prerender:nav-links --></div>
         <div class="mobile-nav-actions">
           <button class="pill ghost small" type="button" data-open-modal="signin">Sign in</button>
           <button class="pill solid small" type="button" data-open-modal="deploy">Deploy a decoy</button>
@@ -113,41 +115,40 @@
         <div class="hero-copy">
           <span class="chip" data-intro="eyebrow">
             <i class="dot" aria-hidden="true"></i>
-            <span data-hero-eyebrow></span>
+            <span data-hero-eyebrow><!-- @prerender:hero-eyebrow --></span>
           </span>
-          <h1 data-hero-headline></h1>
-          <p class="sub" data-intro="sub" data-hero-sub></p>
+          <h1 data-hero-headline><!-- @prerender:hero-headline --></h1>
+          <p class="sub" data-intro="sub" data-hero-sub><!-- @prerender:hero-sub --></p>
           <div class="cta-row" data-intro="cta">
             <a class="pill solid big" href="#quickstart">
-              <span data-hero-cta1></span>
+              <span data-hero-cta1><!-- @prerender:hero-cta1 --></span>
               <span class="arrow" aria-hidden="true">&rarr;</span>
             </a>
-            <button class="pill ghost big" type="button" data-open-modal="docs" data-hero-cta2></button>
+            <button class="pill ghost big" type="button" data-open-modal="docs" data-hero-cta2><!-- @prerender:hero-cta2 --></button>
           </div>
-          <p class="proof" data-intro="proof" data-hero-proof></p>
+          <p class="proof" data-intro="proof" data-hero-proof><!-- @prerender:hero-proof --></p>
         </div>
 
         <aside class="hero-aside" data-intro="proof" aria-label="Live deployment telemetry and quickstart snippet">
-          <dl class="telemetry" aria-hidden="true" data-telemetry></dl>
+          <dl class="telemetry" aria-hidden="true" data-telemetry><!-- @prerender:telemetry --></dl>
           <div class="live-row">
             <div class="live">
               <i class="dot" aria-hidden="true"></i>
-              <b data-live>0</b>
-              <span data-hero-live></span>
+              <b data-live>184,200</b>
+              <span data-hero-live><!-- @prerender:hero-live --></span>
             </div>
-            <span
+            <button
               class="mode-pill is-demo"
-              role="status"
-              aria-live="polite"
-              aria-label="Showing simulated demo telemetry"
+              type="button"
+              aria-label="Showing simulated demo telemetry. Click to connect workspace."
               title="Showing simulated demo telemetry"
               data-mode-pill
             >
               <i class="mode-dot" aria-hidden="true"></i>
-              <span data-mode-label>DEMO MODE</span>
-            </span>
+              <span data-mode-label aria-live="polite">DEMO MODE</span>
+            </button>
           </div>
-          <div class="code" data-code="hero"></div>
+          <div class="code" data-code="hero"><!-- @prerender:code-hero --></div>
         </aside>
       </div>
     </section>
@@ -156,10 +157,10 @@
     <section class="section reasons" id="reasons" aria-labelledby="reasons-title">
       <div class="container">
         <div class="head">
-          <p class="kicker" data-reveal data-reasons-kicker></p>
-          <h2 id="reasons-title" data-reveal data-reveal-delay=".05" data-reasons-title></h2>
+          <p class="kicker" data-reveal data-reasons-kicker><!-- @prerender:reasons-kicker --></p>
+          <h2 id="reasons-title" data-reveal data-reveal-delay=".05" data-reasons-title><!-- @prerender:reasons-title --></h2>
         </div>
-        <ul class="cards" data-cards></ul>
+        <ul class="cards" data-cards><!-- @prerender:cards --></ul>
       </div>
     </section>
 
@@ -167,15 +168,20 @@
     <section class="band" id="deception" aria-labelledby="deception-title">
       <div class="container band-inner">
         <div class="band-head">
-          <p class="kicker light" data-reveal data-band-kicker></p>
-          <h2 id="deception-title" data-reveal data-reveal-delay=".05" data-band-title></h2>
-          <p class="band-sub" data-reveal data-reveal-delay=".1" data-band-sub></p>
+          <p class="kicker light" data-reveal data-band-kicker><!-- @prerender:band-kicker --></p>
+          <h2 id="deception-title" data-reveal data-reveal-delay=".05" data-band-title><!-- @prerender:band-title --></h2>
+          <p class="band-sub" data-reveal data-reveal-delay=".1" data-band-sub><!-- @prerender:band-sub --></p>
         </div>
         <div class="band-visual" aria-hidden="true">
-          <div class="band-giant" data-band-giant></div>
-          <div class="stage-slot band-slot" data-slot="band"></div>
+          <div class="band-giant" data-band-giant><!-- @prerender:band-giant --></div>
+          <div
+            class="stage-slot band-slot"
+            data-slot="band"
+            data-video-src="<!-- @prerender:band-video-src -->"
+            data-poster-src="<!-- @prerender:band-poster-src -->"
+          ><!-- @prerender:band-slot --></div>
         </div>
-        <dl class="stats" data-stats></dl>
+        <dl class="stats" data-stats><!-- @prerender:stats --></dl>
       </div>
     </section>
 
@@ -183,15 +189,15 @@
     <section class="section pricing" id="plans" aria-labelledby="plans-title">
       <div class="container">
         <div class="head">
-          <p class="kicker" data-reveal data-plans-kicker></p>
-          <h2 id="plans-title" data-reveal data-reveal-delay=".05" data-plans-title></h2>
-          <p class="lede" data-reveal data-reveal-delay=".1" data-plans-sub></p>
+          <p class="kicker" data-reveal data-plans-kicker><!-- @prerender:plans-kicker --></p>
+          <h2 id="plans-title" data-reveal data-reveal-delay=".05" data-plans-title><!-- @prerender:plans-title --></h2>
+          <p class="lede" data-reveal data-reveal-delay=".1" data-plans-sub><!-- @prerender:plans-sub --></p>
         </div>
         <div class="price-grid" data-reveal data-reveal-delay=".1">
           <div class="price-controls">
             <div class="vol-row">
-              <label for="vol" data-plans-vol-label></label>
-              <output class="vol-out" for="vol" data-vol-out>150</output>
+              <label for="vol" data-plans-vol-label><!-- @prerender:plans-vol-label --></label>
+              <output class="vol-out" for="vol" data-vol-out><!-- @prerender:plans-vol-out --></output>
             </div>
             <input
               id="vol"
@@ -200,30 +206,31 @@
               min="0"
               max="100"
               step="0.5"
-              value="40"
+              value="<!-- @prerender:plans-pos -->"
+              style="--p: <!-- @prerender:plans-pos -->%"
               aria-describedby="vol-hint"
             />
-            <div class="flock" aria-hidden="true" data-flock></div>
-            <div class="presets" role="group" aria-label="Decoy footprint presets" data-presets></div>
-            <ul class="plan-list" role="group" aria-label="Select deployment tier" data-plans></ul>
+            <div class="flock" aria-hidden="true" data-flock><!-- @prerender:flock --></div>
+            <div class="presets" role="group" aria-label="Decoy footprint presets" data-presets><!-- @prerender:presets --></div>
+            <ul class="plan-list" role="group" aria-label="Select deployment tier" data-plans><!-- @prerender:plan-list --></ul>
           </div>
           <div class="price-card" aria-live="polite">
-            <p class="plan-name" data-plan-name>Fabric</p>
+            <p class="plan-name" data-plan-name><!-- @prerender:plan-name --></p>
             <p class="price">
               <span class="cur" data-price-cur>$</span>
-              <b data-price>199</b>
+              <b data-price><!-- @prerender:plan-price --></b>
               <span class="per" data-price-per>/ month</span>
             </p>
-            <p class="eff" id="vol-hint" data-eff></p>
-            <ul class="feat" data-feat></ul>
+            <p class="eff" id="vol-hint" data-eff><!-- @prerender:plan-eff --></p>
+            <ul class="feat" data-feat><!-- @prerender:plan-feat --></ul>
             <button class="pill solid big" type="button" data-open-modal="deploy" data-plan-cta-btn>
-              <span data-plans-cta></span>
+              <span data-plans-cta><!-- @prerender:plans-cta --></span>
               <span class="arrow" aria-hidden="true">&rarr;</span>
             </button>
-            <p class="foot" data-plans-foot></p>
+            <p class="foot" data-plans-foot><!-- @prerender:plans-foot --></p>
           </div>
         </div>
-        <ul class="includes" data-includes></ul>
+        <ul class="includes" data-includes><!-- @prerender:includes --></ul>
       </div>
     </section>
 
@@ -231,12 +238,12 @@
     <section class="section send" id="quickstart" aria-labelledby="quickstart-title">
       <div class="container send-grid">
         <div class="send-copy">
-          <p class="kicker light" data-reveal data-send-kicker></p>
-          <h2 id="quickstart-title" data-reveal data-reveal-delay=".05" data-send-title></h2>
-          <p class="lede" data-reveal data-reveal-delay=".1" data-send-sub></p>
-          <ol class="steps" data-steps></ol>
+          <p class="kicker light" data-reveal data-send-kicker><!-- @prerender:send-kicker --></p>
+          <h2 id="quickstart-title" data-reveal data-reveal-delay=".05" data-send-title><!-- @prerender:send-title --></h2>
+          <p class="lede" data-reveal data-reveal-delay=".1" data-send-sub><!-- @prerender:send-sub --></p>
+          <ol class="steps" data-steps><!-- @prerender:steps --></ol>
           <form class="send-form" data-reveal data-reveal-delay=".1" novalidate>
-            <label for="alert-email" data-send-label></label>
+            <label for="alert-email" data-send-label><!-- @prerender:send-label --></label>
             <div class="field">
               <input
                 id="alert-email"
@@ -244,10 +251,11 @@
                 type="email"
                 autocomplete="email"
                 inputmode="email"
+                placeholder="<!-- @prerender:send-placeholder -->"
                 aria-describedby="email-err"
               />
               <button class="pill solid" type="submit" data-send-submit>
-                <span data-send-button></span>
+                <span data-send-button><!-- @prerender:send-button --></span>
                 <span class="arrow" aria-hidden="true">&rarr;</span>
               </button>
             </div>
@@ -255,7 +263,7 @@
           </form>
         </div>
         <div class="send-code" data-reveal data-reveal-delay=".12">
-          <div class="code big" data-code="send"></div>
+          <div class="code big" data-code="send"><!-- @prerender:code-send --></div>
         </div>
       </div>
     </section>
@@ -264,20 +272,26 @@
     <section class="section docs" id="docs" aria-labelledby="docs-title">
       <div class="container">
         <div class="docs-card">
-          <div class="stage-slot docs-slot" data-slot="docs" aria-hidden="true"></div>
+          <div
+            class="stage-slot docs-slot"
+            data-slot="docs"
+            data-video-src="<!-- @prerender:docs-video-src -->"
+            data-poster-src="<!-- @prerender:docs-poster-src -->"
+            aria-hidden="true"
+          ><!-- @prerender:docs-slot --></div>
           <div class="docs-scrim" aria-hidden="true"></div>
           <div class="docs-inner">
-            <p class="kicker light" data-reveal data-docs-kicker></p>
-            <h2 id="docs-title" data-reveal data-reveal-delay=".05" data-docs-title></h2>
-            <p class="lede" data-reveal data-reveal-delay=".1" data-docs-sub></p>
+            <p class="kicker light" data-reveal data-docs-kicker><!-- @prerender:docs-kicker --></p>
+            <h2 id="docs-title" data-reveal data-reveal-delay=".05" data-docs-title><!-- @prerender:docs-title --></h2>
+            <p class="lede" data-reveal data-reveal-delay=".1" data-docs-sub><!-- @prerender:docs-sub --></p>
             <div class="cta-row" data-reveal data-reveal-delay=".15">
               <button class="pill solid big" type="button" data-open-modal="docs">
-                <span data-docs-cta1></span>
+                <span data-docs-cta1><!-- @prerender:docs-cta1 --></span>
                 <span class="arrow" aria-hidden="true">&rarr;</span>
               </button>
-              <button class="pill ghost big" type="button" data-open-modal="deploy" data-docs-cta2></button>
+              <button class="pill ghost big" type="button" data-open-modal="deploy" data-docs-cta2><!-- @prerender:docs-cta2 --></button>
             </div>
-            <ul class="chips" data-chips></ul>
+            <ul class="chips" data-chips><!-- @prerender:chips --></ul>
           </div>
         </div>
       </div>
@@ -288,15 +302,15 @@
     <div class="container foot-grid">
       <div class="foot-brand">
         <a class="logo" href="#top" aria-label="DRISHTI home">
-          <span class="glyph" data-glyph="22"></span>
+          <span class="glyph" data-glyph="22"><!-- @prerender:glyph --></span>
           <span class="wordmark" data-brand-name>DRISHTI</span>
         </a>
-        <p data-footer-blurb></p>
+        <p data-footer-blurb><!-- @prerender:footer-blurb --></p>
       </div>
-      <div class="foot-cols" data-foot-cols></div>
+      <div class="foot-cols" data-foot-cols><!-- @prerender:foot-cols --></div>
     </div>
     <div class="container foot-legal">
-      <span data-footer-legal></span>
+      <span data-footer-legal><!-- @prerender:footer-legal --></span>
       <span class="mono">STATUS: ALL DECOYS ARMED</span>
     </div>
   </footer>

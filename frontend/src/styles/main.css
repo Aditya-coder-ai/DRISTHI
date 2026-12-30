@@ -15,9 +15,40 @@ html {
   overflow-x: clip;
 }
 
+/* Metric-matched fallback @font-face declarations to minimize font-swap CLS
+ * while keeping the 4 locked --font-* declarations inside tokens.css verbatim.
+ */
+@font-face {
+  font-family: 'Inter Fallback';
+  src: local('Segoe UI'), local('Roboto'), local('Helvetica Neue'), local('Arial');
+  ascent-override: 90.4%;
+  descent-override: 22.5%;
+  line-gap-override: 0%;
+  size-adjust: 107.1%;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono Fallback';
+  src: local('Cascadia Mono'), local('Consolas'), local('SF Mono'), local('Menlo'), local('Courier New');
+  ascent-override: 102%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+  size-adjust: 100%;
+}
+
+@font-face {
+  font-family: 'Instrument Serif Fallback';
+  src: local('Georgia'), local('Times New Roman');
+  font-style: italic;
+  ascent-override: 104%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+  size-adjust: 92%;
+}
+
 body {
   margin: 0;
-  font-family: var(--font-text);
+  font-family: 'Inter', 'Inter Fallback', system-ui, sans-serif;
   font-size: 16px;
   line-height: 1.5;
   background: var(--cloud);
@@ -77,14 +108,14 @@ dd {
 h1,
 h2,
 h3 {
-  font-family: var(--font-display);
+  font-family: 'Inter', 'Inter Fallback', system-ui, sans-serif;
   font-weight: 600;
   letter-spacing: -0.04em;
 }
 
 h1 em,
 h2 em {
-  font-family: var(--font-serif);
+  font-family: 'Instrument Serif', 'Instrument Serif Fallback', 'Times New Roman', serif;
   font-style: italic;
   font-weight: 400;
   letter-spacing: -0.015em;
@@ -92,7 +123,7 @@ h2 em {
 }
 
 .mono {
-  font-family: var(--font-mono);
+  font-family: 'JetBrains Mono', 'JetBrains Mono Fallback', ui-monospace, 'SF Mono', Menlo, monospace;
 }
 
 .container {
@@ -295,6 +326,29 @@ h2 em {
   background: var(--poster) center / cover no-repeat;
 }
 
+.stage-poster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.stage-slot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.14;
+  background-image:
+    radial-gradient(circle at 24% 38%, var(--yellow-tint), transparent 46%),
+    radial-gradient(circle at 76% 62%, var(--sky-bright), transparent 52%);
+}
+
 .stage-slot > canvas.stage,
 .hero .stage-slot > canvas.stage,
 .stage-slot > video.stage-fallback {
@@ -314,8 +368,23 @@ h2 em {
 }
 
 [data-slot="hero"]::before,
-[data-slot="docs"]::before {
+[data-slot="hero"] > .stage-poster,
+[data-slot="docs"]::before,
+[data-slot="docs"] > .stage-poster {
   filter: brightness(1.55) saturate(1.25) hue-rotate(-4deg);
+}
+
+/* Native CSS below-the-fold scroll reveals (only added to confirmed off-screen elements) */
+.reveal-pending {
+  opacity: 0;
+  transform: translateY(28px);
+}
+
+[data-reveal].is-revealed {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.85s cubic-bezier(0.22, 1, 0.36, 1), transform 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+  transition-delay: var(--reveal-delay, 0s);
 }
 
 /* HERO */
@@ -457,6 +526,7 @@ h2 em {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  min-height: 75px;
   padding: 26px max(32px, calc((100% - 1280px) / 2)) 0;
 }
 
@@ -696,6 +766,7 @@ h2 em {
   gap: 10px;
   align-self: flex-start;
   padding: 9px 16px;
+  contain: layout style;
   border-radius: var(--radius-pill);
   background: var(--ink-glass);
   border: 1px solid var(--glass-border-soft);
@@ -710,12 +781,15 @@ h2 em {
   color: var(--white);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+  min-width: 7ch;
 }
 
 .mode-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
+  min-width: 112px;
   padding: 7px 12px;
   border-radius: var(--radius-pill);
   background: var(--ink-glass);
@@ -853,6 +927,7 @@ h2 em {
 .code pre {
   margin: 0;
   padding: 14px 16px 12px 12px;
+  min-height: 178px;
   font-size: 0.7rem;
   line-height: 1.7;
   white-space: pre;
@@ -927,6 +1002,18 @@ h2 em {
 .code.big .tabs button {
   font-size: 0.8rem;
   padding: 7px 15px;
+}
+
+/* Skip initial layout/style/paint for off-screen landing sections (huge mobile TBT win) */
+.section,
+.band,
+.footer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 900px;
+}
+
+.footer {
+  contain-intrinsic-size: auto 420px;
 }
 
 /* Shared section headers */

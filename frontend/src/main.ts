@@ -1,81 +1,106 @@
-import './styles/tokens.css';
 import './styles/main.css';
 import { initCodeCard } from './components/codeCard';
 import type { ModalKind } from './components/modals';
 import {
   initAnchorLinks,
   initCounters,
-  initHeroIntro,
+  initDesktopSmoothScroll,
   initKillChainLogStream,
   initLiveCounters,
   initScrollReveals,
-  initSmoothScroll,
   initVizTriggers,
 } from './components/motion';
-import { initMobileMenu, renderPageContent, updateModeStatus } from './components/render';
-import { LiveBridge } from './lib/liveBridge';
-import { initVideoStages } from './webgl/stage';
+import { initMobileMenu, updateModeStatus } from './components/render';
+import type { LiveBridge } from './lib/liveBridge';
 
-// 1. Render DRISHTI copy and semantic structure into locked visual layout
-renderPageContent();
+// 1. Lightweight binders on pre-rendered static HTML (zero DOM reconstruction, hero stays opacity: 1)
 initMobileMenu();
+const getLenis = initDesktopSmoothScroll();
+initAnchorLinks(getLenis);
 
-// 2. Smooth scroll & in-page anchor delegation
-const lenis = initSmoothScroll();
-initAnchorLinks(lenis);
-
-// 3. Above-the-fold code card & secondary quickstart card (sync target for #alert-email)
+// 2. Above-the-fold CodeCard binder + lazy below-the-fold Quickstart CodeCard
 const heroCode = initCodeCard(document.querySelector<HTMLElement>('[data-code="hero"]'), 'hero');
 const quickstartCode = initCodeCard(document.querySelector<HTMLElement>('[data-code="send"]'), 'send');
 
-// 4. Simulated counters, log stream, and visual triggers (controller-backed for live mode)
+// 3. Counters, viz triggers, and below-the-fold reveals (never hides above-the-fold content)
 const counters = initLiveCounters();
 const logStream = initKillChainLogStream();
 initVizTriggers();
+initScrollReveals();
+initCounters();
 
-// 5. Automatic live-backend detection & zero-friction demo fallback (non-blocking)
-const bridge = new LiveBridge({
-  onStateChange(state) {
-    updateModeStatus(state);
-    if (state.mode === 'live') {
-      counters.pauseSimulation();
-      logStream.pauseSimulation();
-    } else {
-      counters.resumeSimulation();
-      logStream.resumeSimulation();
-    }
-  },
-  onStats(stats) {
-    counters.setLiveCounter(stats.total_events);
-  },
-  onLiveEvent(row, increment) {
-    logStream.pushLiveLogRow(row);
-    if (increment > 0) {
-      counters.incrementLiveCounter(increment);
-    }
-  },
-});
-
-const scheduleIdle = (fn: () => void, timeout = 1200) => {
-  const ric = (
-    window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-    }
-  ).requestIdleCallback;
-  if (typeof ric === 'function') {
-    ric(fn, { timeout });
+// Helper for idle scheduling off the critical boot window
+const scheduleIdle = (fn: () => void, timeout = 2800) => {
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof win.requestIdleCallback === 'function') {
+    win.requestIdleCallback(fn, { timeout });
   } else {
-    window.setTimeout(fn, 180);
+    window.setTimeout(fn, timeout);
   }
 };
 
-// 6. Lazily load modals on first trigger click (plus idle prefetch after window load)
+const onAfterLoad = (fn: () => void) => {
+  if (document.readyState === 'complete') {
+    fn();
+  } else {
+    window.addEventListener('load', fn, { once: true });
+  }
+};
+
+// 4. Defer LiveBridge import & bridge.start() off critical startup chain
+// (LiveBridge.start() itself stays synchronous for test-integration.mjs compatibility.)
+let bridgeInstance: LiveBridge | null = null;
+let bridgePromise: Promise<LiveBridge> | null = null;
+
+const ensureBridge = (): Promise<LiveBridge> => {
+  if (!bridgePromise) {
+    bridgePromise = import('./lib/liveBridge').then(({ LiveBridge: BridgeCtor }) => {
+      const bridge = new BridgeCtor({
+        onStateChange(state) {
+          updateModeStatus(state);
+          if (state.mode === 'live') {
+            counters.pauseSimulation();
+            logStream.pauseSimulation();
+          } else {
+            counters.resumeSimulation();
+            logStream.resumeSimulation();
+          }
+        },
+        onStats(stats) {
+          counters.setLiveCounter(stats.total_events);
+        },
+        onLiveEvent(row, increment) {
+          logStream.pushLiveLogRow(row);
+          if (increment > 0) {
+            counters.incrementLiveCounter(increment);
+          }
+        },
+      });
+      bridgeInstance = bridge;
+      bridge.start();
+      window.addEventListener('beforeunload', () => bridge.stop(), { once: true });
+      return bridge;
+    });
+  }
+  return bridgePromise;
+};
+
+onAfterLoad(() => {
+  scheduleIdle(() => {
+    void ensureBridge();
+  }, 2800);
+});
+
+// 5. Lazy-load modals strictly on user click (no eager boot prefetch)
 let modalsPromise: Promise<(kind: ModalKind) => void> | null = null;
-const ensureModals = (): Promise<(kind: ModalKind) => void> => {
+const ensureModals = async (): Promise<(kind: ModalKind) => void> => {
   if (!modalsPromise) {
-    modalsPromise = import('./components/modals').then(({ initModals }) => {
+    const [mod, bridge] = await Promise.all([import('./components/modals'), ensureBridge()]);
+    modalsPromise = Promise.resolve().then(() => {
       document.removeEventListener('click', onBootstrapModalClick);
-      return initModals(bridge);
+      return mod.initModals(bridge);
     });
   }
   return modalsPromise;
@@ -95,7 +120,13 @@ const onBootstrapModalClick = (e: Event) => {
 };
 document.addEventListener('click', onBootstrapModalClick);
 
-// 7. Defer below-the-fold interactive modules (plans slider + quickstart form) until near viewport or idle
+// Clicking the DEMO MODE pill immediately probes backend & opens Sign in workspace dialog
+document.querySelector<HTMLElement>('[data-mode-pill]')?.addEventListener('click', () => {
+  if (!bridgeInstance) void ensureBridge();
+  void ensureModals().then((openModal) => openModal('signin'));
+});
+
+// 6. Defer below-the-fold Plans calculator & Quickstart demo binders until near viewport/interaction
 let plansInitPromise: Promise<void> | null = null;
 const ensurePlans = (): Promise<void> => {
   if (!plansInitPromise) {
@@ -143,7 +174,6 @@ const observeDeferredSection = (selector: string, load: () => Promise<void>) => 
 observeDeferredSection('#plans', ensurePlans);
 observeDeferredSection('#quickstart', ensureQuickstart);
 
-// Ensure #alert-email or anchor clicks initialize quickstart/plans immediately even if jumped before scroll
 document.addEventListener('click', (e) => {
   const anchor = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a[href]');
   const href = anchor?.getAttribute('href');
@@ -151,26 +181,29 @@ document.addEventListener('click', (e) => {
   if (href === '#quickstart' || href === '#send') void ensureQuickstart();
 });
 
-const prefetchBelowFold = () => {
-  scheduleIdle(() => {
-    void ensureModals();
-    void ensurePlans();
-    void ensureQuickstart();
-  }, 1500);
+// 7. Defer WebGL2 stage & single-video loader off startup:
+//    - Fine-pointer desktop: load after window.load + idle
+//    - Touch/mobile: load strictly on first pointerdown or scroll (never auto-stream video on boot)
+let stageStarted = false;
+const loadVideoStages = () => {
+  if (stageStarted) return;
+  stageStarted = true;
+  void import('./webgl/stage').then(({ initVideoStages }) => {
+    initVideoStages();
+  });
 };
-if (document.readyState === 'complete') {
-  prefetchBelowFold();
+
+const isFineDesktop = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+if (isFineDesktop) {
+  onAfterLoad(() => {
+    scheduleIdle(loadVideoStages, 1800);
+  });
 } else {
-  window.addEventListener('load', prefetchBelowFold, { once: true });
+  const onFirstGesture = () => {
+    window.removeEventListener('pointerdown', onFirstGesture);
+    window.removeEventListener('scroll', onFirstGesture);
+    loadVideoStages();
+  };
+  window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
+  window.addEventListener('scroll', onFirstGesture, { once: true, passive: true });
 }
-
-bridge.start();
-window.addEventListener('beforeunload', () => bridge.stop(), { once: true });
-
-// 8. WebGL2 bird videos, grain, halation, and halftone cursor lens (deferred off first-paint turn)
-initVideoStages();
-
-// 9. Motion choreography (respects prefers-reduced-motion)
-initHeroIntro();
-initScrollReveals();
-initCounters();

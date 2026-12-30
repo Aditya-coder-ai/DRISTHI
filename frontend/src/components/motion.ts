@@ -1,22 +1,69 @@
-import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
-import Lenis from 'lenis';
-import { SITE } from '../config/content';
+import type Lenis from 'lenis';
+import { KILL_CHAIN_LOG_ROWS } from '../config/landingData';
 import { escHtml, prefersReducedMotion } from '../utils/dom';
 
-gsap.registerPlugin(ScrollTrigger);
-
-export function initSmoothScroll(): Lenis | null {
-  if (prefersReducedMotion()) return null;
-  const lenis = new Lenis({ lerp: 0.1, wheelMultiplier: 1 });
-  lenis.on('scroll', ScrollTrigger.update);
-  gsap.ticker.add((time) => lenis.raf(time * 1000));
-  gsap.ticker.lagSmoothing(0);
-  return lenis;
+function hasFinePointer(): boolean {
+  return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 }
 
-export function initAnchorLinks(lenis: Lenis | null): void {
-  if (!lenis) return;
+export function initDesktopSmoothScroll(onReady?: (lenis: Lenis) => void): () => Promise<Lenis | null> {
+  if (prefersReducedMotion() || !hasFinePointer()) {
+    return async () => null;
+  }
+
+  let instancePromise: Promise<Lenis | null> | null = null;
+  let instance: Lenis | null = null;
+  let raf = 0;
+
+  const tick = (time: number) => {
+    if (!instance || document.hidden) {
+      raf = 0;
+      return;
+    }
+    instance.raf(time);
+    raf = requestAnimationFrame(tick);
+  };
+
+  const startLoop = () => {
+    if (instance && !document.hidden && !raf) {
+      raf = requestAnimationFrame(tick);
+    }
+  };
+
+  const ensureLenis = (): Promise<Lenis | null> => {
+    if (!instancePromise) {
+      instancePromise = import('lenis').then(({ default: LenisCtor }) => {
+        const lenis = new LenisCtor({ lerp: 0.1, wheelMultiplier: 1 });
+        instance = lenis;
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden && raf) {
+            cancelAnimationFrame(raf);
+            raf = 0;
+          } else {
+            startLoop();
+          }
+        });
+        startLoop();
+        onReady?.(lenis);
+        return lenis;
+      });
+    }
+    return instancePromise;
+  };
+
+  // Lazy-load Lenis strictly on desktop after first wheel gesture or post-load idle
+  window.addEventListener(
+    'wheel',
+    () => {
+      void ensureLenis();
+    },
+    { once: true, passive: true },
+  );
+
+  return ensureLenis;
+}
+
+export function initAnchorLinks(getLenis: () => Promise<Lenis | null>): void {
   document.addEventListener('click', (e) => {
     const anchor = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a[href^="#"]');
     if (!anchor || anchor.hasAttribute('data-open-modal')) return;
@@ -25,140 +72,109 @@ export function initAnchorLinks(lenis: Lenis | null): void {
     const target = document.getElementById(href.slice(1));
     if (!target) return;
     e.preventDefault();
-    lenis.scrollTo(target, { offset: -20 });
-    if (window.location.hash !== href) {
-      window.history.pushState(null, '', href);
-    }
-  });
-}
-
-function splitWordMasks(heading: HTMLElement): HTMLElement[] {
-  const plain = heading.textContent || '';
-  const frag = document.createDocumentFragment();
-
-  const walk = (src: Node, dst: Node) => {
-    src.childNodes.forEach((node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        (node.textContent || '').split(/(\s+)/).forEach((part) => {
-          if (!part) return;
-          if (/^\s+$/.test(part)) {
-            dst.appendChild(document.createTextNode(' '));
-            return;
-          }
-          const mask = document.createElement('span');
-          mask.className = 'w-mask';
-          mask.style.cssText =
-            'display:inline-block;overflow:hidden;vertical-align:top;padding-bottom:.12em;margin-bottom:-.12em';
-          const word = document.createElement('span');
-          word.className = 'w';
-          word.style.display = 'inline-block';
-          word.textContent = part;
-          mask.appendChild(word);
-          dst.appendChild(mask);
-        });
-      } else if (node.nodeName === 'BR') {
-        dst.appendChild(node.cloneNode());
-      } else if (node instanceof HTMLElement) {
-        const clone = node.cloneNode(false);
-        dst.appendChild(clone);
-        walk(node, clone);
+    void getLenis().then((lenis) => {
+      if (lenis) {
+        lenis.scrollTo(target, { offset: -20 });
+      } else {
+        target.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'start' });
+      }
+      if (window.location.hash !== href) {
+        window.history.pushState(null, '', href);
       }
     });
-  };
-
-  walk(heading, frag);
-  heading.setAttribute('aria-label', plain.replace(/\s+/g, ' ').trim());
-  heading.innerHTML = '';
-  heading.appendChild(frag);
-  return Array.from(heading.querySelectorAll<HTMLElement>('.w'));
-}
-
-export function initHeroIntro() {
-  const heading = document.querySelector<HTMLElement>('[data-hero-headline]');
-  const words = heading ? splitWordMasks(heading) : [];
-  if (prefersReducedMotion()) {
-    gsap.set(['[data-intro]', ...words], { clearProps: 'all' });
-    return;
-  }
-  const tl = gsap.timeline({ defaults: { ease: 'power3.out' } });
-  gsap.set('[data-intro]', { opacity: 0, y: 14 });
-  gsap.set(words, { yPercent: 110, opacity: 0 });
-  tl.to('[data-intro="nav"]', { opacity: 1, y: 0, duration: 0.9 }, 0.08)
-    .to('[data-intro="eyebrow"]', { opacity: 1, y: 0, duration: 0.8 }, 0.25)
-    .to(words, { yPercent: 0, opacity: 1, duration: 1, stagger: 0.07 }, 0.38)
-    .to('[data-intro="sub"]', { opacity: 1, y: 0, duration: 0.9 }, 0.92)
-    .to('[data-intro="cta"]', { opacity: 1, y: 0, duration: 0.8, stagger: 0.1 }, 1.15)
-    .to('[data-intro="proof"]', { opacity: 1, y: 0, duration: 0.9 }, 1.42);
+  });
 }
 
 export function initScrollReveals() {
   const targets = Array.from(document.querySelectorAll<HTMLElement>('[data-reveal]'));
-  if (prefersReducedMotion()) return;
-  gsap.set(targets, { opacity: 0, y: 28 });
+  if (!targets.length || prefersReducedMotion()) return;
 
-  const io = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry) => {
-        const el = entry.target as HTMLElement;
-        const delay = Number.parseFloat(el.dataset.revealDelay || '0');
-        if (entry.isIntersecting) {
-          gsap.to(el, { opacity: 1, y: 0, duration: 0.9, delay, ease: 'power3.out', overwrite: 'auto' });
-        } else if (entry.boundingClientRect.top > 0) {
-          gsap.set(el, { opacity: 0, y: 28 });
+  // Use IntersectionObserver's async entry geometry (zero synchronous getBoundingClientRect() forced reflows).
+  // Elements already in/above the initial viewport are never hidden.
+  const initIo = new IntersectionObserver((entries) => {
+    initIo.disconnect();
+    const toReveal: HTMLElement[] = [];
+    for (const entry of entries) {
+      const el = entry.target as HTMLElement;
+      const limit = entry.rootBounds ? entry.rootBounds.bottom : window.innerHeight;
+      if (!entry.isIntersecting && entry.boundingClientRect.top > limit) {
+        toReveal.push(el);
+      }
+    }
+    if (!toReveal.length) return;
+    for (const el of toReveal) {
+      const delay = el.dataset.revealDelay;
+      if (delay) el.style.setProperty('--reveal-delay', `${delay}s`);
+      el.classList.add('reveal-pending');
+    }
+    const revealIo = new IntersectionObserver(
+      (revealEntries) => {
+        for (const entry of revealEntries) {
+          if (!entry.isIntersecting) continue;
+          const el = entry.target as HTMLElement;
+          el.classList.remove('reveal-pending');
+          el.classList.add('is-revealed');
+          revealIo.unobserve(el);
         }
-      });
-    },
-    { threshold: 0.12, rootMargin: '0px 0px -6% 0px' },
-  );
-  targets.forEach((el) => io.observe(el));
+      },
+      { threshold: 0.12, rootMargin: '0px 0px -6% 0px' },
+    );
+    for (const el of toReveal) revealIo.observe(el);
+  });
+  for (const el of targets) initIo.observe(el);
 }
 
 export function initCounters() {
   const nodes = Array.from(document.querySelectorAll<HTMLElement>('[data-count]'));
+  if (!nodes.length) return;
+
   const format = (n: number, decimals: number) =>
     n.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 
   const io = new IntersectionObserver(
     (entries) => {
-      entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
         const el = entry.target as HTMLElement;
         const target = Number.parseFloat(el.dataset.count || '0');
         const decimals = Number.parseInt(el.dataset.decimals || '0', 10);
         const prefix = el.dataset.prefix || '';
         const suffix = el.dataset.suffix || '';
+        io.unobserve(el);
+
         if (prefersReducedMotion()) {
           el.textContent = `${prefix}${format(target, decimals)}${suffix}`;
-          io.unobserve(el);
-          return;
+          continue;
         }
-        const state = { v: 0 };
-        gsap.to(state, {
-          v: target,
-          duration: 1.6,
-          ease: 'power2.out',
-          onUpdate: () => {
-            el.textContent = `${prefix}${format(state.v, decimals)}${suffix}`;
-          },
-        });
-        io.unobserve(el);
-      });
+
+        const start = performance.now();
+        const duration = 1200;
+        const step = (now: number) => {
+          const p = Math.min(1, (now - start) / duration);
+          const eased = 1 - Math.pow(1 - p, 3);
+          el.textContent = `${prefix}${format(target * eased, decimals)}${suffix}`;
+          if (p < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }
     },
     { threshold: 0.35 },
   );
-  nodes.forEach((el) => io.observe(el));
+  for (const el of nodes) io.observe(el);
 }
 
 export function initVizTriggers() {
+  const nodes = document.querySelectorAll('[data-run]');
+  if (!nodes.length) return;
   const io = new IntersectionObserver(
     (entries) => {
-      entries.forEach((entry) => {
+      for (const entry of entries) {
         entry.target.classList.toggle('run', entry.isIntersecting);
-      });
+      }
     },
     { threshold: 0.3 },
   );
-  document.querySelectorAll('[data-run]').forEach((el) => io.observe(el));
+  nodes.forEach((el) => io.observe(el));
 }
 
 export type LogSeverity =
@@ -276,8 +292,8 @@ export function initKillChainLogStream(): KillChainLogController {
   };
   if (!host) return noop;
   const list = host.querySelector('ul');
-  const source = SITE.reasons.items.find((item) => item.key === 'logs')?.log;
-  if (!list || !source?.length) return noop;
+  const source = KILL_CHAIN_LOG_ROWS;
+  if (!list || !source.length) return noop;
 
   const rowHtml = (entry: KillChainLogRow) =>
     `<li class="s-${entry.s}"><time>${escHtml(entry.t)}</time><em>${escHtml(entry.s)}</em><span>${escHtml(entry.m)}</span></li>`;
@@ -289,7 +305,7 @@ export function initKillChainLogStream(): KillChainLogController {
     }
   };
 
-  let idx = 0;
+  let idx = list.children.length;
   while (idx < 4) {
     list.insertAdjacentHTML('beforeend', rowHtml(source[idx]));
     idx++;

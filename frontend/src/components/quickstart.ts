@@ -1,4 +1,4 @@
-import { SITE } from '../config/content';
+import { SEND_DEMO_CONFIG } from '../config/landingData';
 import { escHtml, prefersReducedMotion, qs } from '../utils/dom';
 import type { CodeCardHandle } from './codeCard';
 
@@ -15,7 +15,7 @@ export function initQuickstartForm(codeCards: CodeCardHandle | CodeCardHandle[])
 
   if (!form || !input || !errEl || !submitBtn || !toast) return;
 
-  input.placeholder = SITE.send.placeholder;
+  input.placeholder = SEND_DEMO_CONFIG.placeholder;
 
   let timers: number[] = [];
   let dismissTimer = 0;
@@ -45,19 +45,19 @@ export function initQuickstartForm(codeCards: CodeCardHandle | CodeCardHandle[])
 
     toast.innerHTML = `
       <div class="toast-head">
-        <b>${escHtml(SITE.send.toastTitle)}</b>
+        <b>${escHtml(SEND_DEMO_CONFIG.toastTitle)}</b>
         <button type="button" class="toast-x" aria-label="Dismiss timeline">&times;</button>
       </div>
       <p class="toast-to"><span>${escHtml(incidentId)}</span> &rarr; <em>${escHtml(email)}</em></p>
       <ol class="toast-steps">
-        ${SITE.send.timeline
+        ${SEND_DEMO_CONFIG.timeline
           .map(
             (step) =>
               `<li data-step="${step.key}"><i class="mark" aria-hidden="true"></i><span class="lab">${escHtml(step.label)}</span><time>${escHtml(step.time)}</time></li>`,
           )
           .join('')}
       </ol>
-      <p class="toast-done">${escHtml(SITE.send.toastDone)}</p>
+      <p class="toast-done">${escHtml(SEND_DEMO_CONFIG.toastDone)}</p>
     `;
 
     toast.setAttribute('aria-hidden', 'false');
@@ -76,7 +76,7 @@ export function initQuickstartForm(codeCards: CodeCardHandle | CodeCardHandle[])
       items.forEach((li) => li.classList.add('done'));
       toast.classList.add('finished');
     } else {
-      SITE.send.timeline.forEach((step, idx) => {
+      SEND_DEMO_CONFIG.timeline.forEach((step, idx) => {
         const id = window.setTimeout(() => {
           items.forEach((li, j) => {
             li.classList.toggle('done', j < idx);
@@ -105,7 +105,7 @@ export function initQuickstartForm(codeCards: CodeCardHandle | CodeCardHandle[])
     e.preventDefault();
     const email = input.value.trim();
     if (!EMAIL_RE.test(email)) {
-      errEl.textContent = SITE.send.invalid;
+      errEl.textContent = SEND_DEMO_CONFIG.invalid;
       input.setAttribute('aria-invalid', 'true');
       input.focus();
       return;

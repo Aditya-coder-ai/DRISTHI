@@ -1,4 +1,6 @@
-import { SITE, type DecoyPersonaId } from '../config/content';
+import { DOCS_REFERENCE } from '../config/docsReference';
+import { PLAN_TIERS } from '../config/landingData';
+import type { DecoyPersonaId } from '../config/content';
 import {
   ENVIRONMENT_RE,
   TENANT_RE,
@@ -32,7 +34,7 @@ export const COMPOSE_DECOY_SERVICES = [
 
 export const COMPOSE_CORE_SERVICES = ['central-backend', 'collector-daemon'] as const;
 
-export const PERSONA_PRESETS = SITE.docsReference.personas;
+export const PERSONA_PRESETS = DOCS_REFERENCE.personas;
 
 const SNIPPET_LABELS: Record<string, string> = {
   palo_alto_edl: 'Palo Alto EDL',
@@ -466,7 +468,7 @@ export function initModals(bridge?: ModalBridgeAdapter): (kind: ModalKind) => vo
         <div class="m-field">
           <label for="deploy-tier">Deployment tier</label>
           <select class="m-select" id="deploy-tier">
-            ${SITE.plans.tiers
+            ${PLAN_TIERS
               .map(
                 (t) =>
                   `<option value="${escHtml(t.id)}" ${t.id === (initialPreset.recommendedTier || selected.id) ? 'selected' : ''}>${escHtml(t.name)} (${escHtml(t.rangeLabel)})</option>`,
@@ -818,7 +820,7 @@ export function initModals(bridge?: ModalBridgeAdapter): (kind: ModalKind) => vo
   };
 
   const renderDocs = (gen: number) => {
-    const categories = SITE.docsReference.categories;
+    const categories = DOCS_REFERENCE.categories;
     const session = getStoredSessionMeta();
     const bridgeState = bridge?.getState() ?? {
       mode: 'demo' as const,
@@ -911,7 +913,7 @@ export function initModals(bridge?: ModalBridgeAdapter): (kind: ModalKind) => vo
               </tr>
             </thead>
             <tbody>
-              ${SITE.docsReference.authMatrix
+              ${DOCS_REFERENCE.authMatrix
                 .map(
                   (row) => `
                 <tr>
@@ -937,7 +939,7 @@ export function initModals(bridge?: ModalBridgeAdapter): (kind: ModalKind) => vo
               </tr>
             </thead>
             <tbody>
-              ${SITE.docsReference.ports
+              ${DOCS_REFERENCE.ports
                 .map((row) => `<tr><td>${escHtml(row.service)}</td><td>:${escHtml(row.port)}</td></tr>`)
                 .join('')}
             </tbody>
@@ -1005,7 +1007,7 @@ export function initModals(bridge?: ModalBridgeAdapter): (kind: ModalKind) => vo
 
     const edlBtn = qs<HTMLButtonElement>('[data-copy-edl]', bodyEl);
     edlBtn?.addEventListener('click', async () => {
-      const ok = await copyToClipboard(SITE.docsReference.edlSnippet);
+      const ok = await copyToClipboard(DOCS_REFERENCE.edlSnippet);
       edlBtn.textContent = ok ? 'Copied!' : 'Press Ctrl+C';
       if (liveStatusEl) liveStatusEl.textContent = ok ? 'EDL / Proxy snippet copied.' : 'Copy unavailable.';
     });

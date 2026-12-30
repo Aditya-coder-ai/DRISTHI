@@ -1,7 +1,8 @@
-import { SITE, type PlanTier } from '../config/content';
+import type { PlanTier } from '../config/content';
+import { PLAN_LIMITS, PLAN_TIERS } from '../config/landingData';
 import { escHtml, prefersReducedMotion, qs } from '../utils/dom';
 
-let currentTier: PlanTier = SITE.plans.tiers[2];
+let currentTier: PlanTier = PLAN_TIERS[2];
 
 export function getSelectedTier(): PlanTier {
   return currentTier;
@@ -10,7 +11,7 @@ export function getSelectedTier(): PlanTier {
 const fmtInt = (n: number): string => Math.round(n).toLocaleString('en-US');
 
 function posToFootprint(pos: number): number {
-  const { min, max } = SITE.plans;
+  const { min, max } = PLAN_LIMITS;
   const lo = Math.log10(min);
   const hi = Math.log10(max);
   const raw = Math.pow(10, lo + (hi - lo) * (pos / 100));
@@ -19,7 +20,7 @@ function posToFootprint(pos: number): number {
 }
 
 function footprintToPos(val: number): number {
-  const { min, max } = SITE.plans;
+  const { min, max } = PLAN_LIMITS;
   const lo = Math.log10(min);
   const hi = Math.log10(max);
   return ((Math.log10(Math.min(max, Math.max(min, val))) - lo) / (hi - lo)) * 100;
@@ -35,7 +36,7 @@ function calcPrice(footprint: number): number | null {
 }
 
 function tierFor(footprint: number): PlanTier {
-  return SITE.plans.tiers.find((t) => footprint <= t.upTo) ?? SITE.plans.tiers[SITE.plans.tiers.length - 1];
+  return PLAN_TIERS.find((t) => footprint <= t.upTo) ?? PLAN_TIERS[PLAN_TIERS.length - 1];
 }
 
 function formatPreset(val: number): string {
@@ -73,30 +74,36 @@ export function initPlansSlider() {
   }
 
   const cells = 48;
-  flockEl.innerHTML = Array.from({ length: cells }, () => '<i></i>').join('');
+  if (flockEl.children.length !== cells) {
+    flockEl.innerHTML = Array.from({ length: cells }, () => '<i></i>').join('');
+  }
   const cellNodes = Array.from(flockEl.children);
 
-  presetsEl.innerHTML = SITE.plans.presets
-    .map((v) => `<button type="button" data-preset="${v}" aria-pressed="false">${formatPreset(v)}</button>`)
-    .join('');
+  if (!presetsEl.querySelector('button[data-preset]')) {
+    presetsEl.innerHTML = PLAN_LIMITS.presets
+      .map((v) => `<button type="button" data-preset="${v}" aria-pressed="false">${formatPreset(v)}</button>`)
+      .join('');
+  }
   const presetBtns = Array.from(presetsEl.querySelectorAll<HTMLButtonElement>('button[data-preset]'));
 
-  plansEl.innerHTML = SITE.plans.tiers
-    .map(
-      (tier, i) =>
-        `<li data-tier-index="${i}"><button type="button" data-jump="${tier.targetFootprint}"><b>${escHtml(tier.name)}</b><span>${escHtml(tier.rangeLabel)}</span></button></li>`,
-    )
-    .join('');
+  if (!plansEl.querySelector('li[data-tier-index]')) {
+    plansEl.innerHTML = PLAN_TIERS
+      .map(
+        (tier, i) =>
+          `<li data-tier-index="${i}"><button type="button" data-jump="${tier.targetFootprint}"><b>${escHtml(tier.name)}</b><span>${escHtml(tier.rangeLabel)}</span></button></li>`,
+      )
+      .join('');
+  }
   const planItems = Array.from(plansEl.children);
 
-  let renderedTierIdx = -1;
+  let renderedTierIdx = featEl.children.length > 0 ? 2 : -1;
   let raf = 0;
   let settleTimer = 0;
 
   const animatePrice = (target: number) => {
     window.cancelAnimationFrame(raf);
     window.clearTimeout(settleTimer);
-    const startVal = Number.parseFloat(priceEl.dataset.v || '0');
+    const startVal = Number.parseFloat(priceEl.dataset.v || priceEl.textContent?.replace(/[^0-9.]/g, '') || '0');
     const started = performance.now();
     const reduced = prefersReducedMotion();
 
@@ -115,15 +122,15 @@ export function initPlansSlider() {
     }, 340);
   };
 
-  const update = () => {
+  const update = (skipAnim = false) => {
     const pos = Number.parseFloat(slider.value);
     const footprint = posToFootprint(pos);
     const price = calcPrice(footprint);
     const tier = tierFor(footprint);
-    const tierIdx = SITE.plans.tiers.indexOf(tier);
+    const tierIdx = PLAN_TIERS.indexOf(tier);
     currentTier = tier;
 
-    volOut.textContent = `${fmtInt(footprint)}${footprint >= SITE.plans.max ? '+' : ''}`;
+    volOut.textContent = `${fmtInt(footprint)}${footprint >= PLAN_LIMITS.max ? '+' : ''}`;
     slider.setAttribute(
       'aria-valuetext',
       `${fmtInt(footprint)} active decoys and tokens, ${tier.name} plan, ${price === null ? 'custom pricing' : price === 0 ? 'free' : `$${price} per month`}`,
@@ -157,7 +164,12 @@ export function initPlansSlider() {
         price === 0
           ? 'Free forever. No card, zero hardware.'
           : `$${(price / footprint).toFixed(2)} per active decoy/token, all in`;
-      animatePrice(price);
+      if (skipAnim) {
+        priceEl.dataset.v = String(price);
+        priceEl.textContent = fmtInt(price);
+      } else {
+        animatePrice(price);
+      }
       if (ctaLabelEl) ctaLabelEl.textContent = price === 0 ? 'Deploy free' : `Deploy ${tier.name}`;
     }
 
@@ -169,22 +181,21 @@ export function initPlansSlider() {
     }
   };
 
-  slider.addEventListener('input', update);
+  slider.addEventListener('input', () => update(false));
   presetsEl.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-preset]');
     if (!btn) return;
     slider.value = String(footprintToPos(Number.parseFloat(btn.dataset.preset || '150')));
-    update();
+    update(false);
   });
   plansEl.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-jump]');
     if (!btn) return;
     slider.value = String(footprintToPos(Number.parseFloat(btn.dataset.jump || '500')));
-    update();
+    update(false);
   });
 
-  // Start on Fabric (500 active decoys & tokens)
+  // Sync initial Fabric state without firing a needless price tween on load
   slider.value = String(footprintToPos(500));
-  priceEl.dataset.v = '0';
-  update();
+  update(true);
 }

@@ -11,6 +11,7 @@ const check = (cond, msg) => {
 };
 
 const tokensCss = fs.readFileSync(path.join(root, 'src/styles/tokens.css'), 'utf8');
+const criticalCss = fs.readFileSync(path.join(root, 'src/styles/critical.css'), 'utf8');
 const mainCss = fs.readFileSync(path.join(root, 'src/styles/main.css'), 'utf8');
 const dashboardCss = fs.readFileSync(path.join(root, 'src/styles/dashboard.css'), 'utf8');
 const dashboardHtml = fs.readFileSync(path.join(root, 'dashboard.html'), 'utf8');
@@ -48,13 +49,15 @@ for (const t of requiredTokens) {
   check(tokensCss.includes(t), `Locked token present: ${t}`);
 }
 
-// 2. Zero raw hex literals in component stylesheet
+// 2. Zero raw hex literals in component stylesheets
 const hexInMain = mainCss.match(/#[0-9a-fA-F]{3,8}\b/g) || [];
 check(hexInMain.length === 0, `Zero raw hex literals in main.css (found ${hexInMain.length})`);
-
-// 2b. Strict palette-only checks for Phase 4 dashboard files
 const rawColorRe = /(#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\()/gi;
 const stripCssComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '');
+const criticalColors = stripCssComments(criticalCss).match(rawColorRe) || [];
+check(criticalColors.length === 0, `Zero raw hex/rgb/hsl literals in critical.css (found ${criticalColors.length})`);
+
+// 2b. Strict palette-only checks for Phase 4 dashboard files
 const dashCssClean = stripCssComments(dashboardCss);
 const dashCssColors = dashCssClean.match(rawColorRe) || [];
 check(dashCssColors.length === 0, `Zero raw hex/rgb/hsl literals in dashboard.css (found ${dashCssColors.length})`);
@@ -95,6 +98,7 @@ const srcFiles = [
   'index.html',
   'dashboard.html',
   'src/styles/tokens.css',
+  'src/styles/critical.css',
   'src/styles/main.css',
   'src/styles/dashboard.css',
   'src/main.ts',
@@ -102,6 +106,8 @@ const srcFiles = [
   'src/lib/bridgeCore.ts',
   'src/lib/liveBridge.ts',
   'src/config/content.ts',
+  'src/config/docsReference.ts',
+  'src/config/landingData.ts',
   'src/utils/dom.ts',
   'src/components/codeCard.ts',
   'src/components/plans.ts',
@@ -160,8 +166,9 @@ check(leftoverCount === 0, 'Zero leftover "wingspan" strings in HTML/CSS/TS outs
 
 // 4. Exact 3 hosted media URLs referenced
 const mediaFiles = ['pixel-bird.mp4', 'binary-swallow.mp4', 'pixel-bird-b.mp4'];
+const landingDataTs = fs.readFileSync(path.join(root, 'src/config/landingData.ts'), 'utf8');
 for (const file of mediaFiles) {
-  check(contentTs.includes(file), `Hosted media referenced: ${file}`);
+  check(contentTs.includes(file) || landingDataTs.includes(file), `Hosted media referenced: ${file}`);
 }
 
 // 4b. Snippet & Compose contract hygiene
@@ -193,6 +200,7 @@ check(Boolean(jsFile && cssFile), `Built JS (${jsFile}) and CSS (${cssFile}) exi
 
 if (jsFile && cssFile) {
   const jsBundle = fs.readFileSync(path.join(assetsDir, jsFile), 'utf8');
+  const distIndexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
   const dashJsFile = assets.find((f) => /^dashboard-.*\.js$/.test(f));
   const sharedJsFiles = assets.filter((f) => f.endsWith('.js') && f !== jsFile && f !== dashJsFile);
   const cssAssets = assets.filter((f) => f.endsWith('.css'));
@@ -200,10 +208,36 @@ if (jsFile && cssFile) {
   console.log(`Entry bundles: landing ${jsFile} (${fmtKb(jsFile)} kB), dashboard ${dashJsFile || 'missing'} (${dashJsFile ? fmtKb(dashJsFile) : '0'} kB)`);
   console.log(`Lazy/shared JS chunks (${sharedJsFiles.length}): ${sharedJsFiles.map((f) => `${f} (${fmtKb(f)} kB)`).join(', ')}`);
   console.log(`CSS bundles (${cssAssets.length}): ${cssAssets.map((f) => `${f} (${fmtKb(f)} kB)`).join(', ')}`);
-  check(jsBundle.includes('https://www.draftly.space/preset-sites/wingspan/media'), 'Hosted media base in dist JS');
-  check(jsBundle.includes('DRISHTI'), 'Brand name DRISHTI in dist JS');
+  check(
+    distIndexHtml.includes('https://www.draftly.space/preset-sites/wingspan/media') ||
+      jsBundle.includes('https://www.draftly.space/preset-sites/wingspan/media'),
+    'Hosted media base in dist HTML/JS',
+  );
+  check(distIndexHtml.includes('DRISHTI') || jsBundle.includes('DRISHTI'), 'Brand name DRISHTI in dist HTML/JS');
   check(indexHtml.includes('DRISHTI — Multi-Tenant Deception'), 'Title matches DRISHTI brief');
   check(!allCssBundles.includes('6be3a5') && !allCssBundles.includes('b3261e') && !allCssBundles.includes('ff8f7e'), 'Zero off-palette neon/red hexes in built CSS');
+
+  // Performance & Core Web Vitals regression guardrails
+  check(distIndexHtml.includes('<h1 data-hero-headline>Threats that <em>surface</em>.</h1>'), 'Static hero H1 pre-rendered in dist/index.html');
+  check(distIndexHtml.includes('DRISHTI is the deception-based security platform'), 'Static hero LCP paragraph pre-rendered in dist/index.html');
+  check(
+    distIndexHtml.includes('pixel-bird.jpg') && distIndexHtml.includes('fetchpriority="high"'),
+    'Hero poster rendered as real high-priority <img> in dist/index.html',
+  );
+  for (const file of mediaFiles) {
+    check(distIndexHtml.includes(file), `Exact hosted media URL preserved in dist/index.html: ${file}`);
+  }
+  const heroSliceMatch = distIndexHtml.match(/<section class="hero"[\s\S]*?<\/section>/);
+  check(Boolean(heroSliceMatch && !/opacity\s*:\s*0\b/i.test(heroSliceMatch[0])), 'Zero opacity:0 inline hiding in hero HTML');
+  check(distIndexHtml.includes('<style id="drishti-critical">'), 'Critical CSS inlined into dist/index.html');
+
+  const stageTs = fs.readFileSync(path.join(root, 'src/webgl/stage.ts'), 'utf8');
+  const motionTs = fs.readFileSync(path.join(root, 'src/components/motion.ts'), 'utf8');
+  const mainTs = fs.readFileSync(path.join(root, 'src/main.ts'), 'utf8');
+  check(!/\bvidB\b|ensureCrossfadeVideo/.test(stageTs), 'stage.ts uses strictly single <video> element (no vidB)');
+  check(!/^\s*import\s+(?!type\b).*from\s+['"](?:gsap|lenis)/m.test(motionTs), 'motion.ts does not statically import gsap or lenis');
+  check(!/^\s*import\s+(?!type\b).*from\s+['"]\.\/(?:webgl\/stage|lib\/liveBridge)/m.test(mainTs), 'main.ts defers webgl/stage and liveBridge off boot');
+  check(mainTs.includes("import('./lib/liveBridge')"), 'main.ts dynamically imports liveBridge after load/idle or click');
 
   const requiredPhrases = [
     'Threats that *surface*.',
@@ -226,7 +260,13 @@ if (jsFile && cssFile) {
     '0% NOISE',
   ];
   for (const phrase of requiredPhrases) {
-    check(jsBundle.includes(phrase) || contentTs.includes(phrase), `Copy present: ${phrase}`);
+    check(
+      distIndexHtml.includes(phrase) ||
+        jsBundle.includes(phrase) ||
+        contentTs.includes(phrase) ||
+        landingDataTs.includes(phrase),
+      `Copy present: ${phrase}`,
+    );
   }
 }
 

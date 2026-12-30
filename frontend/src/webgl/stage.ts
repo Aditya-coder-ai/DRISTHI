@@ -1,4 +1,4 @@
-import { MEDIA } from '../config/content';
+import { LANDING_MEDIA } from '../config/landingData';
 import { FRAGMENT_SHADER, VERTEX_SHADER } from './shader';
 
 type Vec3 = [number, number, number];
@@ -50,12 +50,19 @@ interface SlotRecord {
   section: HTMLElement;
   opts: () => StageOptions;
   view?: (handle: TreatedHandle) => void;
-  dist: () => number;
+  cachedDist: number;
   building?: boolean;
   cancelPending?: () => void;
   treated?: TreatedHandle;
   canvas?: HTMLCanvasElement;
 }
+
+interface LensBridge {
+  update: (pxNorm: number, pyNorm: number, on: boolean) => void;
+  destroy: () => void;
+}
+
+const CROSSFADE_SEC = 0.55;
 
 function hexToRgb(hex: string): Vec3 {
   const clean = hex.replace('#', '');
@@ -64,12 +71,22 @@ function hexToRgb(hex: string): Vec3 {
   return [((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255];
 }
 
-function isMobile(): boolean {
-  return window.innerWidth < 720;
-}
-
 function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function hasFinePointer(): boolean {
+  return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+}
+
+function saveDataEnabled(): boolean {
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  return Boolean(conn?.saveData);
+}
+
+function getDprCap(): number {
+  const isTouch = !hasFinePointer() || navigator.maxTouchPoints > 0;
+  return isTouch ? 1.5 : 2;
 }
 
 const PRESET_NOIR_TECH = {
@@ -100,14 +117,13 @@ const PRESET_WARM_FILM = {
   vignette: 0.38,
 };
 
-function heroOpts(): StageOptions {
-  const sm = isMobile();
+function heroOpts(isNarrow: boolean, src: string, poster: string): StageOptions {
   return {
     ...PRESET_WARM_FILM,
-    src: MEDIA.heroVideo,
-    poster: MEDIA.heroPoster,
-    focus: sm ? [0.56, 0.6] : [0.5, 0.5],
-    zoom: sm ? 1.3 : 1.1,
+    src,
+    poster,
+    focus: isNarrow ? [0.56, 0.6] : [0.5, 0.5],
+    zoom: isNarrow ? 1.3 : 1.1,
     playbackRate: 0.85,
     crossfade: true,
     gain: [1.5, 1.6, 1.75],
@@ -122,22 +138,21 @@ function heroOpts(): StageOptions {
     aberration: 0.0016,
     vignette: 0.2,
     depth: 0.022,
-    lens: 'style',
-    lensRadius: sm ? 0.1 : 0.17,
+    lens: hasFinePointer() ? 'style' : 'none',
+    lensRadius: isNarrow ? 0.1 : 0.17,
     style: 'none',
     styleMix: 0,
     styleScale: 6,
   };
 }
 
-function bandOpts(): StageOptions {
-  const sm = isMobile();
+function bandOpts(isNarrow: boolean, src: string, poster: string): StageOptions {
   return {
     ...PRESET_NOIR_TECH,
-    src: MEDIA.bandVideo,
-    poster: MEDIA.bandPoster,
-    focus: sm ? [0.45, 0.5] : [0.37, 0.5],
-    zoom: sm ? 1 : 1.4,
+    src,
+    poster,
+    focus: isNarrow ? [0.45, 0.5] : [0.37, 0.5],
+    zoom: isNarrow ? 1 : 1.4,
     playbackRate: 0.85,
     crossfade: true,
     gain: [1.08, 1.1, 1.18],
@@ -150,22 +165,21 @@ function bandOpts(): StageOptions {
     aberration: 0.002,
     vignette: 0.55,
     depth: 0.02,
-    lens: 'style',
-    lensRadius: sm ? 0.1 : 0.2,
+    lens: hasFinePointer() ? 'style' : 'none',
+    lensRadius: isNarrow ? 0.1 : 0.2,
     style: 'none',
     styleMix: 0,
     styleScale: 6,
   };
 }
 
-function docsOpts(): StageOptions {
-  const sm = isMobile();
+function docsOpts(isNarrow: boolean, src: string, poster: string): StageOptions {
   return {
     ...PRESET_WARM_FILM,
-    src: MEDIA.docsVideo,
-    poster: MEDIA.docsPoster,
-    focus: sm ? [0.6, 0.5] : [0.55, 0.5],
-    zoom: sm ? 1 : 1.25,
+    src,
+    poster,
+    focus: isNarrow ? [0.6, 0.5] : [0.55, 0.5],
+    zoom: isNarrow ? 1 : 1.25,
     playbackRate: 0.85,
     crossfade: true,
     gain: [1.2, 1.28, 1.4],
@@ -176,7 +190,7 @@ function docsOpts(): StageOptions {
     halationColor: '#ffbf8c',
     vignette: 0.3,
     depth: 0.012,
-    lens: 'style',
+    lens: hasFinePointer() ? 'style' : 'none',
     lensRadius: 0.22,
     style: 'none',
     styleMix: 0,
@@ -184,70 +198,76 @@ function docsOpts(): StageOptions {
   };
 }
 
-function createVideo(
-  src: string,
-  poster?: string,
-  preload: 'none' | 'metadata' | 'auto' = 'metadata',
-): HTMLVideoElement {
-  const v = document.createElement('video');
-  v.muted = true;
-  v.loop = true;
-  v.playsInline = true;
-  v.preload = preload;
-  v.crossOrigin = 'anonymous';
-  v.setAttribute('muted', '');
-  v.setAttribute('playsinline', '');
-  if (preload !== 'none') {
-    v.src = src;
-  }
-  if (poster) v.poster = poster;
-  return v;
+function createSingleVideo(src: string, poster: string, useNativeLoop: boolean): HTMLVideoElement {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.loop = useNativeLoop;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.crossOrigin = 'anonymous';
+  video.setAttribute('muted', '');
+  video.setAttribute('playsinline', '');
+  if (poster) video.poster = poster;
+  video.src = src;
+  return video;
 }
 
-function getDprCap(): number {
-  const isTouch =
-    window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
-  return isTouch ? 1.5 : 2;
-}
+function createLensBridge(hero: HTMLElement, radiusRatio: () => number): LensBridge | null {
+  if (!hasFinePointer()) return null;
+  const ring = hero.querySelector<HTMLElement>('.lens-ring');
+  const lit = hero.querySelector<HTMLElement>('.giant .lit');
+  const giant = hero.querySelector<HTMLElement>('.giant');
+  if (!ring || !lit || !giant) return null;
 
-function scheduleIdle(fn: () => void, timeoutMs = 900): () => void {
-  const win = window as Window & {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-    cancelIdleCallback?: (id: number) => void;
+  let cachedW = 0;
+  let cachedH = 0;
+  let cachedGiantX = 0;
+  let cachedGiantY = 0;
+
+  // Measure geometry strictly inside ResizeObserver (never inside rAF or pointermove)
+  const measure = () => {
+    cachedW = hero.clientWidth;
+    cachedH = hero.clientHeight;
+    cachedGiantX = giant.offsetLeft;
+    cachedGiantY = giant.offsetTop;
   };
-  let cancelled = false;
-  let idleId = 0;
-  let timerId = 0;
-  const rafId = requestAnimationFrame(() => {
-    if (cancelled) return;
-    if (typeof win.requestIdleCallback === 'function') {
-      idleId = win.requestIdleCallback(() => {
-        if (!cancelled) fn();
-      }, { timeout: timeoutMs });
-    } else {
-      timerId = window.setTimeout(() => {
-        if (!cancelled) fn();
-      }, 120);
-    }
-  });
-  return () => {
-    cancelled = true;
-    cancelAnimationFrame(rafId);
-    if (idleId && typeof win.cancelIdleCallback === 'function') {
-      win.cancelIdleCallback(idleId);
-    }
-    if (timerId) window.clearTimeout(timerId);
+  const ro = new ResizeObserver(measure);
+  ro.observe(hero);
+  measure();
+
+  return {
+    update(pxNorm: number, pyNorm: number, on: boolean) {
+      if (!cachedW || !cachedH) return;
+      const px = (pxNorm * 0.5 + 0.5) * cachedW;
+      const py = (0.5 - pyNorm * 0.5) * cachedH;
+      const rad = radiusRatio() * cachedH;
+      const size = `${(rad * 2).toFixed(1)}px`;
+
+      ring.style.opacity = on ? '1' : '0';
+      if (ring.style.width !== size) {
+        ring.style.width = size;
+        ring.style.height = size;
+      }
+      ring.style.transform = `translate3d(${(px - rad).toFixed(1)}px, ${(py - rad).toFixed(1)}px, 0)`;
+
+      // Scoped strictly to .giant .lit (never :root, html, or body)
+      lit.style.setProperty('--gx', `${(px - cachedGiantX).toFixed(1)}px`);
+      lit.style.setProperty('--gy', `${(py - cachedGiantY).toFixed(1)}px`);
+      lit.style.setProperty('--gr', `${rad.toFixed(1)}px`);
+    },
+    destroy() {
+      ro.disconnect();
+    },
   };
 }
 
-function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): TreatedHandle {
+function mountWebGLStage(
+  canvas: HTMLCanvasElement,
+  initial: StageOptions,
+  lensBridge: LensBridge | null,
+): TreatedHandle {
   const reduced = prefersReducedMotion();
   let opts: StageOptions = { ...initial };
-  // Primary video fetches metadata only until ready; secondary crossfade video stays
-  // unattached (preload="none", no src) until vidA decodes its first frame (readyState >= 2).
-  const vidA = createVideo(opts.src, opts.poster, 'metadata');
-  let vidB: HTMLVideoElement | null = null;
-  let vidBReady = false;
   const pointerTarget = opts.pointerTarget ?? canvas.parentElement ?? canvas;
 
   const gl = canvas.getContext('webgl2', {
@@ -257,24 +277,29 @@ function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): Trea
   });
 
   if (!gl) {
-    vidA.className = 'stage-fallback';
-    vidA.style.filter = 'contrast(1.08) saturate(0.95) brightness(1.05)';
-    canvas.replaceWith(vidA);
-    vidA.addEventListener('loadeddata', () => vidA.classList.add('ready'), { once: true });
+    const fallback = createSingleVideo(opts.src, opts.poster, true);
+    fallback.className = 'stage-fallback';
+    fallback.style.filter = 'contrast(1.08) saturate(0.95) brightness(1.05)';
+    canvas.replaceWith(fallback);
+    fallback.addEventListener('loadeddata', () => fallback.classList.add('ready'), { once: true });
     if (!reduced) {
-      vidA.play().catch(() => {});
+      fallback.play().catch(() => {});
     }
     return {
-      video: vidA,
+      video: fallback,
       webgl: false,
       set() {},
       destroy() {
-        vidA.pause();
-        vidA.removeAttribute('src');
-        vidA.remove();
+        fallback.pause();
+        fallback.removeAttribute('src');
+        fallback.load();
+        fallback.remove();
       },
     };
   }
+
+  // Strictly ONE <video> element per slot: loop seamlessly via GPU snapshot texture (uB)
+  const video = createSingleVideo(opts.src, opts.poster, !opts.crossfade);
 
   const compile = (type: number, source: string): WebGLShader => {
     const shader = gl.createShader(type);
@@ -336,157 +361,20 @@ function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): Trea
     return tex;
   };
 
-  const texA = makeTex(0);
-  const texB = makeTex(1);
+  const liveTex = makeTex(0);
+  const snapTex = makeTex(1);
   gl.uniform1i(loc('uA'), 0);
   gl.uniform1i(loc('uB'), 1);
-
-  const ptr = { x: 0, y: 0, tx: 0, ty: 0, on: 0, idle: 0 };
-  const onPointerMove = (e: PointerEvent) => {
-    const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    ptr.tx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    ptr.ty = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
-    ptr.on = 1;
-    ptr.idle = 0;
-  };
-  pointerTarget.addEventListener('pointermove', onPointerMove, { passive: true });
-
-  const upload = (tex: WebGLTexture, unit: number, video: HTMLVideoElement) => {
-    gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-    gl.generateMipmap(gl.TEXTURE_2D);
-  };
-
-  let started = false;
-  let visible = true;
-  let raf = 0;
-  let last = performance.now();
-  const origin = last;
-  let dpr = 1;
-  let destroyed = false;
-
-  const ensureCrossfadeVideo = () => {
-    if (!opts.crossfade || vidB || destroyed) return;
-    vidB = createVideo(opts.src, undefined, 'none');
-    vidB.preload = 'auto';
-    vidB.src = opts.src;
-    vidB.playbackRate = opts.playbackRate;
-    const syncAndPlay = () => {
-      if (destroyed || !vidB) return;
-      if (Number.isFinite(vidA.duration) && vidA.duration > 0) {
-        vidB.currentTime = vidA.duration / 2;
-      }
-      vidBReady = true;
-      if (!reduced && visible && !document.hidden) {
-        vidB.play().catch(() => {});
-      }
-    };
-    vidB.addEventListener('loadedmetadata', syncAndPlay, { once: true });
-    vidB.load();
-  };
-
-  const syncPlaybackState = () => {
-    if (destroyed) return;
-    const shouldPlay = !reduced && visible && !document.hidden;
-    if (shouldPlay) {
-      if (started) vidA.play().catch(() => {});
-      if (vidB && vidBReady) vidB.play().catch(() => {});
-      if (!raf) {
-        last = performance.now();
-        raf = requestAnimationFrame(frame);
-      }
-    } else {
-      vidA.pause();
-      vidB?.pause();
-      if (raf) {
-        cancelAnimationFrame(raf);
-        raf = 0;
-      }
-    }
-  };
-
-  const startPlayback = () => {
-    if (started || destroyed) return;
-    started = true;
-    vidA.playbackRate = opts.playbackRate;
-    if (!reduced && visible && !document.hidden) {
-      vidA.play().catch(() => {});
-    }
-  };
-  vidA.addEventListener('loadedmetadata', startPlayback, { once: true });
-  vidA.addEventListener('loadeddata', ensureCrossfadeVideo, { once: true });
-  vidA.load();
-  if (vidA.readyState >= 1) startPlayback();
-  if (vidA.readyState >= 2) ensureCrossfadeVideo();
-
-  const resize = () => {
-    dpr = Math.min(window.devicePixelRatio || 1, getDprCap());
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = Math.max(2, Math.round(rect.width * dpr));
-    canvas.height = Math.max(2, Math.round(rect.height * dpr));
-    gl.viewport(0, 0, canvas.width, canvas.height);
-  };
-  const ro = new ResizeObserver(resize);
-  ro.observe(canvas);
-  resize();
-
-  const io = new IntersectionObserver((entries) => {
-    visible = entries[entries.length - 1]?.isIntersecting ?? true;
-    syncPlaybackState();
-  });
-  io.observe(canvas);
-
-  const onVisibilityChange = () => syncPlaybackState();
-  document.addEventListener('visibilitychange', onVisibilityChange);
 
   const lensMap = { none: 0, style: 1, thermal: 2, invert: 3 } as const;
   const styleMap = { none: 0, halftone: 1, dither: 2, scan: 3 } as const;
   const set3 = (name: string, v: Vec3) => gl.uniform3f(loc(name), v[0], v[1], v[2]);
 
-  function frame(now: number) {
-    if (destroyed || !visible || document.hidden || !gl) {
-      raf = 0;
-      return;
-    }
-    raf = requestAnimationFrame(frame);
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-
-    ptr.idle += dt;
-    if (!reduced && ptr.idle > 3) {
-      ptr.tx = Math.sin(now / 2600) * 0.5;
-      ptr.ty = Math.sin(now / 3700 + 1.2) * 0.35;
-      ptr.on = opts.lens === 'none' ? 0 : 1;
-    }
-    const ease = 1 - Math.exp(-5 * dt);
-    ptr.x += (ptr.tx - ptr.x) * ease;
-    ptr.y += (ptr.ty - ptr.y) * ease;
-
-    if (vidA.readyState >= 2) upload(texA, 0, vidA);
-    if (opts.crossfade && vidB && vidB.readyState >= 2) upload(texB, 1, vidB);
-
-    let mix = 0;
-    const dur = vidA.duration;
-    if (opts.crossfade && vidB && vidBReady && Number.isFinite(dur) && dur > 0) {
-      const wa = Math.pow(Math.sin(Math.PI * ((vidA.currentTime % dur) / dur)), 2);
-      const wb = Math.pow(Math.sin(Math.PI * ((vidB.currentTime % dur) / dur)), 2);
-      mix = wb / Math.max(1e-4, wa + wb);
-    }
-
-    gl.uniform2f(loc('uRes'), canvas.width, canvas.height);
-    gl.uniform2f(loc('uVid'), vidA.videoWidth || 1920, vidA.videoHeight || 1080);
-    gl.uniform2f(loc('uFocus'), opts.focus[0], opts.focus[1]);
-    gl.uniform2f(loc('uPtr'), ptr.x, ptr.y);
-    gl.uniform1f(loc('uZoom'), opts.zoom);
-    gl.uniform1f(loc('uMix'), mix);
-    gl.uniform1f(loc('uTime'), reduced ? 0 : (now - origin) / 1000);
-    gl.uniform1f(loc('uDpr'), dpr);
+  const applyStaticUniforms = () => {
+    const gm = opts.map;
     set3('uLift', opts.lift);
     set3('uGamma', opts.gamma);
     set3('uGain', opts.gain);
-    const gm = opts.map;
     set3('uShadow', gm ? hexToRgb(gm.shadow) : [0, 0, 0]);
     set3('uMid', gm ? hexToRgb(gm.mid) : [0.5, 0.5, 0.5]);
     set3('uHigh', gm ? hexToRgb(gm.high) : [1, 1, 1]);
@@ -503,26 +391,227 @@ function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): Trea
     gl.uniform1f(loc('uStyleMix'), opts.styleMix);
     gl.uniform1f(loc('uStyleScale'), opts.styleScale);
     gl.uniform1f(loc('uLensR'), opts.lensRadius);
-    gl.uniform1f(loc('uPtrOn'), ptr.on);
+    gl.uniform2f(loc('uFocus'), opts.focus[0], opts.focus[1]);
+    gl.uniform1f(loc('uZoom'), opts.zoom);
     gl.uniform1i(loc('uStyle'), styleMap[opts.style]);
     gl.uniform1i(loc('uLens'), lensMap[opts.lens]);
+  };
+  applyStaticUniforms();
 
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const upload = (tex: WebGLTexture, unit: number) => {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    gl.generateMipmap(gl.TEXTURE_2D);
+  };
+
+  // Cached rect invalidated on resize or scroll (never queried inside rAF)
+  let rectLeft = 0;
+  let rectTop = 0;
+  let rectW = 0;
+  let rectH = 0;
+  let rectDirty = true;
+  let dpr = 1;
+
+  const refreshRect = () => {
+    const rect = canvas.getBoundingClientRect();
+    rectLeft = rect.left;
+    rectTop = rect.top;
+    rectW = rect.width;
+    rectH = rect.height;
+    rectDirty = false;
+  };
+
+  const ptr = { x: 0, y: 0, tx: 0, ty: 0, on: 0 };
+  let pointerMoving = false;
+  let visible = true;
+  let destroyed = false;
+  let started = false;
+  let raf = 0;
+  let last = performance.now();
+  const origin = last;
+
+  // Seamless single-video loop crossfade state
+  let crossfadeStart = 0;
+  let isCrossfading = false;
+
+  const ensureLoop = () => {
+    if (destroyed || !visible || document.hidden || raf) return;
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
+  };
+
+  const onPointerMove = (e: PointerEvent) => {
+    if (!hasFinePointer()) return;
+    if (rectDirty) refreshRect();
+    if (!rectW || !rectH) return;
+    ptr.tx = ((e.clientX - rectLeft) / rectW) * 2 - 1;
+    ptr.ty = -(((e.clientY - rectTop) / rectH) * 2 - 1);
+    ptr.on = 1;
+    pointerMoving = true;
+    ensureLoop();
+  };
+
+  const onPointerLeave = () => {
+    if (!hasFinePointer()) return;
+    ptr.on = 0;
+    lensBridge?.update(ptr.x, ptr.y, false);
+  };
+
+  const onScroll = () => {
+    rectDirty = true;
+  };
+
+  if (hasFinePointer()) {
+    pointerTarget.addEventListener('pointermove', onPointerMove, { passive: true });
+    pointerTarget.addEventListener('pointerleave', onPointerLeave, { passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
   }
 
-  if (visible && !document.hidden) {
-    raf = requestAnimationFrame(frame);
+  const syncPlaybackState = () => {
+    if (destroyed) return;
+    const shouldPlay = !reduced && visible && !document.hidden;
+    if (shouldPlay) {
+      if (started) video.play().catch(() => {});
+      ensureLoop();
+    } else {
+      video.pause();
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    }
+  };
+
+  const startPlayback = () => {
+    if (started || destroyed) return;
+    started = true;
+    video.playbackRate = opts.playbackRate;
+    if (!reduced && visible && !document.hidden) {
+      video.play().catch(() => {});
+      ensureLoop();
+    }
+  };
+
+  const onEnded = () => {
+    if (destroyed || reduced) return;
+    video.currentTime = 0;
+    if (visible && !document.hidden) {
+      video.play().catch(() => {});
+    }
+  };
+
+  video.addEventListener('loadedmetadata', startPlayback, { once: true });
+  video.addEventListener('ended', onEnded);
+  video.load();
+  if (video.readyState >= 1) startPlayback();
+
+  const resize = () => {
+    dpr = Math.min(window.devicePixelRatio || 1, getDprCap());
+    const rect = canvas.getBoundingClientRect();
+    rectLeft = rect.left;
+    rectTop = rect.top;
+    rectW = rect.width;
+    rectH = rect.height;
+    rectDirty = false;
+    canvas.width = Math.max(2, Math.round(rectW * dpr));
+    canvas.height = Math.max(2, Math.round(rectH * dpr));
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.uniform2f(loc('uRes'), canvas.width, canvas.height);
+    gl.uniform1f(loc('uDpr'), dpr);
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(canvas);
+  resize();
+
+  const io = new IntersectionObserver((entries) => {
+    visible = entries[entries.length - 1]?.isIntersecting ?? true;
+    syncPlaybackState();
+  });
+  io.observe(canvas);
+
+  const onVisibilityChange = () => syncPlaybackState();
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  function frame(now: number) {
+    raf = 0;
+    if (destroyed || !visible || document.hidden || !gl) return;
+
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+
+    if (pointerMoving) {
+      const ease = 1 - Math.exp(-8 * dt);
+      ptr.x += (ptr.tx - ptr.x) * ease;
+      ptr.y += (ptr.ty - ptr.y) * ease;
+      if (Math.abs(ptr.tx - ptr.x) < 0.001 && Math.abs(ptr.ty - ptr.y) < 0.001) {
+        ptr.x = ptr.tx;
+        ptr.y = ptr.ty;
+        pointerMoving = false;
+      }
+    }
+
+    const videoActive = !reduced && !video.paused && video.readyState >= 2;
+    let mix = 0;
+
+    if (video.readyState >= 2) {
+      const dur = video.duration;
+      if (
+        opts.crossfade &&
+        videoActive &&
+        !isCrossfading &&
+        Number.isFinite(dur) &&
+        dur > CROSSFADE_SEC * 2 &&
+        dur - video.currentTime <= CROSSFADE_SEC
+      ) {
+        // Capture ending frame into snapTex and rewind the single <video> element
+        upload(snapTex, 1);
+        isCrossfading = true;
+        crossfadeStart = now;
+        video.currentTime = 0;
+        video.play().catch(() => {});
+      }
+
+      if (isCrossfading) {
+        const t = Math.min(1, (now - crossfadeStart) / (CROSSFADE_SEC * 1000));
+        const smooth = t * t * (3 - 2 * t);
+        mix = 1 - smooth;
+        if (t >= 1) {
+          isCrossfading = false;
+          mix = 0;
+        }
+      }
+
+      upload(liveTex, 0);
+    }
+
+    gl.uniform2f(loc('uVid'), video.videoWidth || 1600, video.videoHeight || 900);
+    gl.uniform2f(loc('uPtr'), ptr.x, ptr.y);
+    gl.uniform1f(loc('uMix'), mix);
+    gl.uniform1f(loc('uTime'), reduced ? 0 : (now - origin) / 1000);
+    gl.uniform1f(loc('uPtrOn'), ptr.on);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    if (lensBridge && (pointerMoving || ptr.on === 1)) {
+      lensBridge.update(ptr.x, ptr.y, ptr.on === 1);
+    }
+
+    // Stop rAF completely when pointer is settled and video is not actively advancing
+    if (videoActive || pointerMoving || isCrossfading) {
+      raf = requestAnimationFrame(frame);
+    }
   }
 
   return {
-    video: vidA,
+    video,
     webgl: true,
     set(partial) {
       opts = { ...opts, ...partial };
+      applyStaticUniforms();
       if (partial.playbackRate) {
-        vidA.playbackRate = partial.playbackRate;
-        if (vidB) vidB.playbackRate = partial.playbackRate;
+        video.playbackRate = partial.playbackRate;
       }
+      ensureLoop();
     },
     destroy() {
       destroyed = true;
@@ -530,23 +619,17 @@ function mountWebGLStage(canvas: HTMLCanvasElement, initial: StageOptions): Trea
       ro.disconnect();
       io.disconnect();
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      pointerTarget.removeEventListener('pointermove', onPointerMove);
-      vidA.pause();
-      vidA.removeAttribute('src');
-      if (vidB) {
-        vidB.pause();
-        vidB.removeAttribute('src');
-        vidB = null;
+      if (hasFinePointer()) {
+        pointerTarget.removeEventListener('pointermove', onPointerMove);
+        pointerTarget.removeEventListener('pointerleave', onPointerLeave);
+        window.removeEventListener('scroll', onScroll);
       }
+      video.removeEventListener('ended', onEnded);
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
     },
   };
-}
-
-function distFromViewport(el: HTMLElement): number {
-  const r = el.getBoundingClientRect();
-  if (r.bottom < 0) return -r.bottom;
-  if (r.top > window.innerHeight) return r.top - window.innerHeight;
-  return 0;
 }
 
 const activeSlots = new Set<SlotRecord>();
@@ -569,15 +652,57 @@ function disposeSlot(slot: SlotRecord) {
   activeSlots.delete(slot);
 }
 
-function activateSlot(slot: SlotRecord) {
+function scheduleIdle(fn: () => void, timeoutMs = 900): () => void {
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  let cancelled = false;
+  let idleId = 0;
+  let timerId = 0;
+  if (typeof win.requestIdleCallback === 'function') {
+    idleId = win.requestIdleCallback(
+      () => {
+        if (!cancelled) fn();
+      },
+      { timeout: timeoutMs },
+    );
+  } else {
+    timerId = window.setTimeout(() => {
+      if (!cancelled) fn();
+    }, 180);
+  }
+  return () => {
+    cancelled = true;
+    if (idleId && typeof win.cancelIdleCallback === 'function') {
+      win.cancelIdleCallback(idleId);
+    }
+    if (timerId) window.clearTimeout(timerId);
+  };
+}
+
+function mountLazyPoster(host: HTMLElement, posterSrc: string) {
+  if (!posterSrc || host.querySelector('img.stage-poster')) return;
+  const img = document.createElement('img');
+  img.className = 'stage-poster';
+  img.src = posterSrc;
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.setAttribute('aria-hidden', 'true');
+  host.appendChild(img);
+}
+
+function activateSlot(slot: SlotRecord, heroLensBridge: LensBridge | null) {
   if (slot.treated || slot.building || slot.cancelPending) return;
-  // Defer WebGL2 context/shader compile off the critical first-paint turn.
+  if (prefersReducedMotion() || saveDataEnabled()) return;
+
   slot.cancelPending = scheduleIdle(() => {
     slot.cancelPending = undefined;
     if (slot.treated || slot.building) return;
     slot.building = true;
     while (activeSlots.size >= 2) {
-      const farthest = [...activeSlots].sort((a, b) => b.dist() - a.dist())[0];
+      const farthest = [...activeSlots].sort((a, b) => b.cachedDist - a.cachedDist)[0];
       if (!farthest) break;
       disposeSlot(farthest);
     }
@@ -587,7 +712,11 @@ function activateSlot(slot: SlotRecord) {
     slot.host.appendChild(canvas);
     slot.canvas = canvas;
     try {
-      const handle = mountWebGLStage(canvas, { ...slot.opts(), pointerTarget: slot.section });
+      const handle = mountWebGLStage(
+        canvas,
+        { ...slot.opts(), pointerTarget: slot.section },
+        heroLensBridge,
+      );
       if (!slot.building) {
         handle.destroy();
         return;
@@ -613,18 +742,19 @@ function registerSlot(
   host: HTMLElement | null,
   section: HTMLElement | null,
   opts: () => StageOptions,
-  view?: (handle: TreatedHandle) => void,
-  eagerPoster = false,
+  view: ((handle: TreatedHandle) => void) | undefined,
+  eagerPoster: boolean,
+  heroLensBridge: LensBridge | null,
 ) {
   if (!host || !section) return;
-  const record: SlotRecord = { host, section, opts, view, dist: () => distFromViewport(section) };
-  if (eagerPoster) {
-    host.style.setProperty('--poster', `url("${opts().poster}")`);
-  } else {
+  const posterSrc = host.dataset.posterSrc || opts().poster;
+  const record: SlotRecord = { host, section, opts, view, cachedDist: eagerPoster ? 0 : 9999 };
+
+  if (!eagerPoster) {
     const posterObserver = new IntersectionObserver(
       (entries) => {
         if (entries[entries.length - 1]?.isIntersecting) {
-          host.style.setProperty('--poster', `url("${opts().poster}")`);
+          mountLazyPoster(host, posterSrc);
           posterObserver.disconnect();
         }
       },
@@ -635,13 +765,20 @@ function registerSlot(
 
   const enter = new IntersectionObserver(
     (entries) => {
-      if (entries[entries.length - 1]?.isIntersecting) activateSlot(record);
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      record.cachedDist = entry.isIntersecting ? 0 : Math.abs(entry.boundingClientRect.top);
+      if (entry.isIntersecting) activateSlot(record, heroLensBridge);
     },
-    { rootMargin: '60% 0px 60% 0px' },
+    { rootMargin: '200px 0px 200px 0px' },
   );
   const exit = new IntersectionObserver(
     (entries) => {
-      if (!entries[entries.length - 1]?.isIntersecting) disposeSlot(record);
+      const entry = entries[entries.length - 1];
+      if (entry && !entry.isIntersecting) {
+        record.cachedDist = Math.abs(entry.boundingClientRect.top);
+        disposeSlot(record);
+      }
     },
     { rootMargin: '160% 0px 160% 0px' },
   );
@@ -649,115 +786,82 @@ function registerSlot(
   exit.observe(section);
 }
 
-function initLensRing(hero: HTMLElement, radiusRatio: () => number) {
-  const ring = hero.querySelector<HTMLElement>('.lens-ring');
-  const lit = hero.querySelector<HTMLElement>('.giant .lit');
-  const giant = hero.querySelector<HTMLElement>('.giant');
-  if (!ring || !lit || !giant) return;
-
-  const reduced = prefersReducedMotion();
-  const state = { x: 0, y: 0, tx: 0, ty: 0, on: false, idle: 0 };
-
-  hero.addEventListener(
-    'pointermove',
-    (e) => {
-      const rect = hero.getBoundingClientRect();
-      state.tx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      state.ty = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
-      state.on = true;
-      state.idle = 0;
-    },
-    { passive: true },
-  );
-
-  let inView = true;
-  let raf = 0;
-  let last = performance.now();
-
-  const tick = (now: number) => {
-    if (!inView || document.hidden) {
-      raf = 0;
-      return;
-    }
-    raf = requestAnimationFrame(tick);
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-
-    state.idle += dt;
-    if (!reduced && state.idle > 3) {
-      state.tx = Math.sin(now / 2600) * 0.5;
-      state.ty = Math.sin(now / 3700 + 1.2) * 0.35;
-      state.on = true;
-    } else if (reduced && !state.on) {
-      state.tx = 0.28;
-      state.ty = -0.18;
-      state.on = true;
-    }
-
-    const ease = reduced ? 1 : 1 - Math.exp(-5 * dt);
-    state.x += (state.tx - state.x) * ease;
-    state.y += (state.ty - state.y) * ease;
-
-    const w = hero.clientWidth;
-    const h = hero.clientHeight;
-    const px = (state.x * 0.5 + 0.5) * w;
-    const py = (0.5 - state.y * 0.5) * h;
-    const rad = radiusRatio() * h;
-
-    ring.style.opacity = state.on ? '1' : '0';
-    ring.style.width = ring.style.height = `${rad * 2}px`;
-    ring.style.transform = `translate(${(px - rad).toFixed(1)}px, ${(py - rad).toFixed(1)}px)`;
-
-    const gx = px - giant.offsetLeft;
-    const gy = py - giant.offsetTop;
-    lit.style.setProperty('--gx', `${gx.toFixed(1)}px`);
-    lit.style.setProperty('--gy', `${gy.toFixed(1)}px`);
-    lit.style.setProperty('--gr', `${rad.toFixed(1)}px`);
-  };
-
-  const syncLoop = () => {
-    if (inView && !document.hidden) {
-      if (!raf) {
-        last = performance.now();
-        raf = requestAnimationFrame(tick);
-      }
-    } else if (raf) {
-      cancelAnimationFrame(raf);
-      raf = 0;
-    }
-  };
-
-  new IntersectionObserver((entries) => {
-    inView = entries[entries.length - 1]?.isIntersecting ?? true;
-    syncLoop();
-  }).observe(hero);
-  document.addEventListener('visibilitychange', syncLoop);
-  syncLoop();
-}
-
 export function initVideoStages() {
+  if (prefersReducedMotion() || saveDataEnabled()) {
+    return;
+  }
+
   const hero = document.querySelector<HTMLElement>('.hero');
   const band = document.querySelector<HTMLElement>('.band');
   const docsCard = document.querySelector<HTMLElement>('.docs-card');
   const slot = (name: string) => document.querySelector<HTMLElement>(`[data-slot="${name}"]`);
 
-  let heroHandle: TreatedHandle | undefined;
-  registerSlot(slot('hero'), hero, heroOpts, (h) => {
-    heroHandle = h;
-  }, true);
-  registerSlot(slot('band'), band, bandOpts, undefined, false);
-  registerSlot(slot('docs'), docsCard, docsOpts, undefined, false);
+  const heroSlot = slot('hero');
+  const bandSlot = slot('band');
+  const docsSlot = slot('docs');
 
-  if (hero) {
-    initLensRing(hero, () => (isMobile() ? 0.1 : 0.17));
-  }
+  let isNarrow = window.innerWidth < 720;
+  let heroHandle: TreatedHandle | undefined;
+  const heroLensBridge =
+    hero && hasFinePointer() ? createLensBridge(hero, () => (isNarrow ? 0.1 : 0.17)) : null;
+
+  registerSlot(
+    heroSlot,
+    hero,
+    () =>
+      heroOpts(
+        isNarrow,
+        heroSlot?.dataset.videoSrc || LANDING_MEDIA.heroVideo,
+        heroSlot?.dataset.posterSrc || LANDING_MEDIA.heroPoster,
+      ),
+    (h) => {
+      heroHandle = h;
+    },
+    true,
+    heroLensBridge,
+  );
+  registerSlot(
+    bandSlot,
+    band,
+    () =>
+      bandOpts(
+        isNarrow,
+        bandSlot?.dataset.videoSrc || LANDING_MEDIA.bandVideo,
+        bandSlot?.dataset.posterSrc || LANDING_MEDIA.bandPoster,
+      ),
+    undefined,
+    false,
+    null,
+  );
+  registerSlot(
+    docsSlot,
+    docsCard,
+    () =>
+      docsOpts(
+        isNarrow,
+        docsSlot?.dataset.videoSrc || LANDING_MEDIA.docsVideo,
+        docsSlot?.dataset.posterSrc || LANDING_MEDIA.docsPoster,
+      ),
+    undefined,
+    false,
+    null,
+  );
 
   let resizeTimer = 0;
-  window.addEventListener('resize', () => {
-    window.clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(() => {
-      const next = heroOpts();
-      heroHandle?.set({ focus: next.focus, zoom: next.zoom, lensRadius: next.lensRadius });
-    }, 120);
-  });
+  window.addEventListener(
+    'resize',
+    () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        isNarrow = window.innerWidth < 720;
+        const next = heroOpts(
+          isNarrow,
+          heroSlot?.dataset.videoSrc || LANDING_MEDIA.heroVideo,
+          heroSlot?.dataset.posterSrc || LANDING_MEDIA.heroPoster,
+        );
+        heroHandle?.set({ focus: next.focus, zoom: next.zoom, lensRadius: next.lensRadius });
+      }, 120);
+    },
+    { passive: true },
+  );
 }

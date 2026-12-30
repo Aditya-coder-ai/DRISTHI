@@ -1,4 +1,4 @@
-import { SITE } from '../config/content';
+import { CODE_CONFIG } from '../config/landingData';
 import { copyToClipboard, escHtml } from '../utils/dom';
 
 export interface CodeCardHandle {
@@ -29,33 +29,37 @@ function highlight(code: string): string {
 export function initCodeCard(container: HTMLElement | null, idPrefix: string): CodeCardHandle {
   if (!container) return { setVar() {} };
 
-  const snippets = SITE.code.snippets;
-  const vars: Record<string, string> = { email: SITE.code.defaultEmail };
+  const snippets = CODE_CONFIG.snippets;
+  const vars: Record<string, string> = { email: CODE_CONFIG.defaultEmail };
   let active = 0;
 
-  container.innerHTML = `
-    <div class="code-bar">
-      <div class="tabs" role="tablist" aria-label="Code language">
-        ${snippets
-          .map(
-            (s, i) =>
-              `<button role="tab" type="button" id="${idPrefix}-tab-${s.id}" aria-controls="${idPrefix}-panel" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tab-index="${i}">${escHtml(s.label)}</button>`,
-          )
-          .join('')}
+  // Bind to build-time pre-rendered HTML if present; otherwise render fallback markup
+  const hasPrerendered = Boolean(container.querySelector('.code-body code') && container.querySelector('[role="tab"]'));
+  if (!hasPrerendered) {
+    container.innerHTML = `
+      <div class="code-bar">
+        <div class="tabs" role="tablist" aria-label="Code language">
+          ${snippets
+            .map(
+              (s, i) =>
+                `<button role="tab" type="button" id="${idPrefix}-tab-${s.id}" aria-controls="${idPrefix}-panel" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tab-index="${i}">${escHtml(s.label)}</button>`,
+            )
+            .join('')}
+        </div>
+        <button class="copy" type="button" aria-label="Copy code to clipboard">
+          <span class="copy-i" aria-hidden="true"></span>
+          <span class="copy-t">Copy</span>
+        </button>
       </div>
-      <button class="copy" type="button" aria-label="Copy code to clipboard">
-        <span class="copy-i" aria-hidden="true"></span>
-        <span class="copy-t">Copy</span>
-      </button>
-    </div>
-    <div class="code-body" role="tabpanel" id="${idPrefix}-panel" aria-labelledby="${idPrefix}-tab-${snippets[0].id}" tabindex="0">
-      <pre><code></code></pre>
-    </div>
-    <div class="code-foot">
-      <i class="ok" aria-hidden="true"></i>
-      <span>${escHtml(SITE.code.status)}</span>
-    </div>
-  `;
+      <div class="code-body" role="tabpanel" id="${idPrefix}-panel" aria-labelledby="${idPrefix}-tab-${snippets[0].id}" tabindex="0">
+        <pre><code></code></pre>
+      </div>
+      <div class="code-foot">
+        <i class="ok" aria-hidden="true"></i>
+        <span>${escHtml(CODE_CONFIG.status)}</span>
+      </div>
+    `;
+  }
 
   const codeEl = container.querySelector('code');
   const panelEl = container.querySelector('.code-body');
@@ -106,11 +110,13 @@ export function initCodeCard(container: HTMLElement | null, idPrefix: string): C
     }, 1800);
   });
 
-  render();
+  if (!hasPrerendered) {
+    render();
+  }
 
   return {
     setVar(name: string, value: string) {
-      vars[name] = value || SITE.code.defaultEmail;
+      vars[name] = value || CODE_CONFIG.defaultEmail;
       render();
     },
   };
